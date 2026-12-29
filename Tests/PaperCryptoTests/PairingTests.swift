@@ -136,3 +136,46 @@ func changed(_ frame: Frame, _ position: Int) throws -> Frame {
   try b.client.save(damaged)
   #expect(throws: PaperError.malformed) { try b.client.accept(confirmation) }
 }
+
+@Test func unrelatedStatusPreservesApproval() throws {
+  let other = try Friends()
+  for state: UInt8 in [3, 4] {
+    let f = try Friends(activate: false)
+    let saved = f.a.keys.load(f.id)
+    var data = other.status.bytes
+    data[9] = state
+    let status = try Frame(data)
+    #expect(throws: PaperError.authentication) { try f.a.client.activate(f.id, status: status) }
+    #expect(f.a.keys.load(f.id) == saved)
+    try f.a.client.activate(f.id, status: f.status)
+  }
+}
+
+@Test func failedClaimAndClaimantCancellationSaveRevocations() throws {
+  let a = Device()
+  let b = Device()
+  let invite = try a.client.invite()
+  let id = try #require(invite.friendshipID)
+  let claim = try b.client.claim(invite)
+  #expect(throws: PaperError.authentication) { try a.client.confirm(changed(claim, 261)) }
+  try b.client.cancel(id)
+  for device in [a, b] {
+    #expect(try device.client.load(id).identity == nil)
+    let frame = try device.client.resume(id, kind: .revocation)
+    try frame.verifyRevocation(
+      friend: id, a: invite.bytes.part(53, 117), b: claim.bytes.part(117, 181))
+  }
+}
+
+@Test func confirmedCancellationSavesRevocation() throws {
+  let a = Device()
+  let b = Device()
+  let invite = try a.client.invite()
+  let id = try #require(invite.friendshipID)
+  let claim = try b.client.claim(invite)
+  _ = try a.client.confirm(claim)
+  try a.client.cancel(id)
+  let frame = try a.client.resume(id, kind: .revocation)
+  try frame.verifyRevocation(
+    friend: id, a: invite.bytes.part(53, 117), b: claim.bytes.part(117, 181))
+}

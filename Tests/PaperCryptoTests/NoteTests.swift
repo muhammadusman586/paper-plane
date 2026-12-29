@@ -95,7 +95,7 @@ import Testing
 
 @Test func failedInboxWritesDoNotAuthorizeDeletion() throws {
   final class FullInbox: Inbox {
-    func contains(friend: Data, direction: UInt8, id: Data, frame: Data) -> Bool { false }
+    func expiry(friend: Data, direction: UInt8, id: Data, digest: Data) -> UInt64? { nil }
     func insert(friend: Data, direction: UInt8, id: Data, frame: Data, expires: UInt64) throws {
       throw PaperError.storage
     }
@@ -109,4 +109,47 @@ import Testing
     try blocked.sign(ack, challenge: Frame.challenge(now: f.b.now), note: note)
   }
   #expect(try f.b.client.receive(note, from: f.id) == "retry")
+}
+
+@Test func retryAcknowledgementWithoutCiphertext() throws {
+  final class DigestInbox: Inbox {
+    var record: (Data, UInt8, Data, Data, UInt64)?
+    func expiry(friend: Data, direction: UInt8, id: Data, digest: Data) -> UInt64? {
+      guard let (f, d, m, h, expiry) = record, f == friend, d == direction, m == id, h == digest
+      else { return nil }
+      return expiry
+    }
+    func insert(friend: Data, direction: UInt8, id: Data, frame: Data, expires: UInt64) {
+      record = (friend, direction, id, frame.hash256, expires)
+    }
+  }
+  let f = try Friends()
+  let inbox = DigestInbox()
+  func client() -> PaperClient { PaperClient(keys: f.b.keys, inbox: inbox, clock: { f.b.now }) }
+  let ask = try client().challengeRequest(.acknowledge, for: f.id)
+  func retry(_ message: Data, _ digest: Data, direction: UInt8 = 0) throws -> Frame {
+    let challenge = try Frame.challenge(now: f.b.now)
+    let signed = try client().sign(
+      ask, challenge: challenge, direction: direction, messageID: message, digest: digest)
+    try ask.verifyRequest(
+      signed, challenge: challenge, keys: f.claim.bytes.part(117, 181), now: f.b.now)
+    return signed
+  }
+  do {
+    let note = try f.a.client.seal("retry", for: f.id, lifetime: 5)
+    #expect(throws: PaperError.invalidState) {
+      try retry(note.bytes.part(86, 102), note.bytes.hash256)
+    }
+    _ = try client().receive(note, from: f.id)
+  }
+  let (_, _, message, digest, expiry) = try #require(inbox.record)
+  for _ in 0..<2 {
+    let signed = try retry(message, digest)
+    #expect(signed.bytes.part(70, 119) == Data([0]) + message + digest)
+  }
+  #expect(throws: (any Error).self) { try retry(message, digest, direction: 1) }
+  #expect(throws: (any Error).self) { try retry(Data(count: 16), digest) }
+  #expect(throws: (any Error).self) { try retry(message, Data(count: 32)) }
+  f.b.now = expiry
+  #expect(throws: PaperError.expired) { try retry(message, digest) }
 }

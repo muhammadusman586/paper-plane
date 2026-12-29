@@ -55,20 +55,23 @@ public final class KeychainKeys: KeyStorage {
 }
 
 public protocol Inbox: AnyObject {
-  func contains(friend: Data, direction: UInt8, id: Data, frame: Data) throws -> Bool
+  func expiry(friend: Data, direction: UInt8, id: Data, digest: Data) throws -> UInt64?
   func insert(friend: Data, direction: UInt8, id: Data, frame: Data, expires: UInt64) throws
 }
 
 public final class MemoryInbox: Inbox {
-  public func contains(friend: Data, direction: UInt8, id: Data, frame: Data) -> Bool {
-    entries[friend + Data([direction]) + id]?.0 == frame
+  public func expiry(friend: Data, direction: UInt8, id: Data, digest: Data) -> UInt64? {
+    guard let entry = entries[friend + Data([direction]) + id], entry.digest == digest else {
+      return nil
+    }
+    return entry.expires
   }
-  private var entries = [Data: (Data, UInt64)]()
+  private var entries = [Data: (frame: Data, digest: Data, expires: UInt64)]()
   public init() {}
   public func insert(friend: Data, direction: UInt8, id: Data, frame: Data, expires: UInt64) throws
   {
     let key = friend + Data([direction]) + id
     guard entries[key] == nil else { throw PaperError.duplicate }
-    entries[key] = (frame, expires)
+    entries[key] = (frame, frame.hash256, expires)
   }
 }

@@ -95,14 +95,37 @@ extension PaperClient {
       if sending {
         body = d
       } else {
-        guard try inbox.contains(friend: id, direction: d[21], id: d.part(86, 102), frame: d) else {
-          throw PaperError.invalidState
-        }
-        body = Data([d[21]]) + d.part(86, 102) + d.hash256
+        return try sign(
+          request, challenge: challenge, direction: d[21], messageID: d.part(86, 102),
+          digest: d.hash256)
       }
     default: throw PaperError.invalidState
     }
+    return try signedRequest(request, challenge, body, p)
+  }
+
+  private func signedRequest(_ request: Frame, _ challenge: Frame, _ body: Data, _ p: Pair) throws
+    -> Frame
+  {
     let header = Kind.request.prefix + request.bytes.part(5, 23) + challenge.bytes
     return try p.local.signed(header + integer(UInt16(body.count)) + body)
+  }
+
+  public func sign(
+    _ request: Frame, challenge: Frame, direction: UInt8, messageID: Data, digest: Data
+  ) throws -> Frame {
+    guard request.kind == .challengeRequest,
+      request.bytes[22] == RelayOperation.acknowledge.rawValue,
+      let id = request.friendshipID, challenge.kind == .challenge, messageID.count == 16,
+      digest.count == 32
+    else { throw PaperError.malformed }
+    let p = try load(id)
+    guard p.phase == .active, request.bytes[21] == p.role, direction == 1 - p.role,
+      let expiry = try inbox.expiry(friend: id, direction: direction, id: messageID, digest: digest)
+    else { throw PaperError.invalidState }
+    let now = clock()
+    try challenge.current(now)
+    guard now < expiry else { throw PaperError.expired }
+    return try signedRequest(request, challenge, Data([direction]) + messageID + digest, p)
   }
 }
