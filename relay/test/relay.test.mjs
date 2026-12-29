@@ -460,3 +460,15 @@ test("legacy tombstones get one deadline across restarts", (ctx) => {
   assert.equal(routeCount(db), 1);
   assert.equal(db.prepare("SELECT state FROM routes").get().state, 3);
 });
+
+test("unacknowledged frames rotate without deletion", (ctx) => {
+  const { p, activate, call, ok, db } = local(ctx);
+  activate();
+  const first = p.note(),
+    second = p.note();
+  ok(6, 0, first);
+  ok(6, 0, second);
+  for (const expected of [first, second, first])
+    assert.ok(same(call(7, 1).slice(9), expected));
+  assert.equal(db.prepare("SELECT count(frame) n FROM notes").get().n, 2);
+});
