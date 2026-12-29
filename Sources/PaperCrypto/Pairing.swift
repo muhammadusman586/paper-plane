@@ -90,7 +90,7 @@ public final class PaperClient {
 
   func burn(_ p: Pair) throws {
     var ended = p
-    if p.phase == .approved {
+    if p.remote != nil {
       ended.revocation = try revocation(p).bytes
     }
     ended.phase = .burned
@@ -145,6 +145,7 @@ public final class PaperClient {
     var p = try load(claim.bytes.part(21, 37))
     guard p.phase == .invited else { throw PaperError.invalidState }
     let b = claim.bytes.part(117, 181)
+    p.remote = b
     guard claim.bytes.part(5, 117) == p.registration,
       let challenge = try? p.local.open(claim, peer: b, secret: p.psk)
     else {
@@ -155,7 +156,6 @@ public final class PaperClient {
     let confirmation = try p.local.seal(challenge, header: header, peer: b, secret: p.psk)
     p.claim = claim.bytes
     p.confirmation = confirmation.bytes
-    p.remote = b
     p.phase = .confirmed
     try save(p)
     return confirmation
@@ -199,12 +199,13 @@ public final class PaperClient {
       status.bytes[5] == RelayOperation.status.rawValue, status.bytes[6] == 0
     else { throw PaperError.invalidState }
     let d = status.bytes
+    guard d.part(10, 122) == p.registration else { throw PaperError.authentication }
     guard d[9] == 3 else {
       if d[9] == 4 { try burn(p) }
       throw PaperError.invalidState
     }
     do {
-      guard d.part(10, 122) == p.registration, d.part(122, 384) == p.claim,
+      guard d.part(122, 384) == p.claim,
         d.part(384, 646) == p.confirmation
       else { throw PaperError.authentication }
       let hash = try p.fingerprint
