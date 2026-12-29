@@ -7,6 +7,7 @@ actor Mailbox {
     case join(String)
     case approve(Data)
     case cancel
+    case quiet(UInt64?)
   }
   private let directory: URL
   private let trial: Bool
@@ -39,6 +40,7 @@ actor Mailbox {
     case .join(let value): try delivery.join(value)
     case .approve(let hash): try delivery.approve(hash)
     case .cancel: try delivery.revoke()
+    case .quiet(let deadline): try delivery.quiet(until: deadline)
     }
     return try delivery.state()
   }
@@ -60,7 +62,12 @@ actor Mailbox {
   var incoming: Incoming?
   var ready = false
   var error: String?
+  private var revision = 0
   var editing = false
+  var confirming = false
+  var quietUntil: UInt64?
+  var saveFailed = false
+  private(set) var changing: Task<Void, Never>?
   var copied: Int?
 
   init(_ desktop: Desktop, environment env: [String: String] = ProcessInfo.processInfo.environment)
@@ -89,16 +96,20 @@ actor Mailbox {
     Task {
       while !Task.isCancelled {
         do {
-          if !ready {
+          let started = revision
+          if !ready && !editing {
             let state = try await mailbox.load()
+            guard started == revision, !editing else { continue }
             ready = true
             self.error = nil
             if state.link != .empty && state.link != .active { present() }
             apply(state)
             if !name.isEmpty { FileHandle.standardOutput.write(Data("ready\n".utf8)) }
           }
-          let state = try await mailbox.sync()
-          if !editing { apply(state) }
+          if !editing {
+            let state = try await mailbox.sync()
+            if started == revision { apply(state) }
+          }
         } catch {
           ready = false
           self.error = "Can’t access this store. Unlock your Mac or use the local trial."
@@ -120,7 +131,11 @@ actor Mailbox {
 
   func render() {
     guard desktop.editor.contentView === view else { return }
-    view.render(link, name: name, waiting: waiting, error: error)
+    if confirming {
+      view.confirmRemoval(error: error)
+    } else {
+      view.render(link, name: name, waiting: waiting, error: error)
+    }
     view.primary.isEnabled = ready && !editing
     view.secondary.isEnabled = ready && !editing
     if copied != nil, case .invited = link { view.primary.title = "Copied" }
@@ -130,6 +145,10 @@ actor Mailbox {
     let previous = link
     link = state.link
     waiting = state.waiting
+    if state.quietUntil != quietUntil {
+      quietUntil = state.quietUntil
+      desktop.updateQuietMenu(quietUntil)
+    }
     if previous != link {
       self.error = nil
       if let copied, NSPasteboard.general.changeCount == copied {
@@ -139,11 +158,16 @@ actor Mailbox {
     }
     if let incoming, incoming.message != state.landing { incoming.retire() }
     guard connected else {
+      confirming = false
       caption = ""
       if previous == .active {
         desktop.recover()
         present()
       }
+      render()
+      return
+    }
+    if confirming {
       render()
       return
     }
@@ -162,23 +186,56 @@ actor Mailbox {
     }
   }
 
+  func askToRemove() {
+    guard connected, !editing, !desktop.sending else { return }
+    confirming = true
+    error = nil
+    desktop.recoverDraft()
+    desktop.editor.contentView = view
+    render()
+    if !desktop.hidden { desktop.editor.makeKeyAndOrderFront(nil) }
+  }
+
+  func cancelRemoval() {
+    guard !editing else { return }
+    confirming = false
+    error = nil
+    desktop.editor.contentView = desktop.sheet
+    desktop.recoverDraft()
+  }
+
   func change(_ action: Mailbox.Change) {
     guard !editing else { return }
+    revision += 1
     editing = true
+    switch action {
+    case .cancel, .quiet(.some): incoming?.retire()
+    default: break
+    }
     self.error = nil
     render()
-    Task {
+    changing = Task {
       defer {
         editing = false
         render()
       }
       do { apply(try await mailbox.change(action)) } catch {
-        self.error = "That didn’t work. Check the invite or try a new one."
+        switch action {
+        case .quiet:
+          desktop.updateQuietMenu(quietUntil)
+          NSSound.beep()
+        case .cancel: self.error = "Couldn’t save the change. Unlock your Mac and try again."
+        default: self.error = "That didn’t work. Check the invite or try a new one."
+        }
       }
     }
   }
 
   func primary() {
+    if confirming {
+      change(.cancel)
+      return
+    }
     switch link {
     case .empty: change(.invite)
     case .invited(let value):
@@ -196,7 +253,9 @@ actor Mailbox {
     }
   }
   func secondary() {
-    if link == .empty {
+    if confirming {
+      cancelRemoval()
+    } else if link == .empty {
       guard let content = NSPasteboard.general.string(forType: .string) else {
         self.error = "Copy your friend’s invite first."
         render()
@@ -215,7 +274,7 @@ actor Mailbox {
         try await mailbox.send(text)
         desktop.note.stringValue = ""
         caption = (name.isEmpty ? "Friend" : name) + " · Waiting · "
-      } catch { caption = "Couldn’t save · " }
+      } catch { saveFailed = true }
       desktop.sending = false
       desktop.recoverDraft()
     }
