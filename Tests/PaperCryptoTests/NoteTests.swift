@@ -77,3 +77,36 @@ import Testing
   let signed = try f.b.client.sign(ack, challenge: other, note: n)
   try ack.verifyRequest(signed, challenge: other, keys: b, now: f.b.now)
 }
+
+@Test func duplicateIDCannotReplaceTheOriginal() throws {
+  let f = try Friends()
+  let original = try f.a.client.seal("a", for: f.id)
+  let sender = try f.a.client.load(f.id)
+  let revised = try sender.local.seal(
+    Data([0, 1, 98]) + Data(count: 1023), header: original.bytes.part(0, 118),
+    peer: #require(sender.remote))
+  #expect(try f.b.client.receive(original, from: f.id) == "a")
+  #expect(throws: PaperError.duplicate) { try f.b.client.receive(revised, from: f.id) }
+  let ack = try f.b.client.challengeRequest(.acknowledge, for: f.id)
+  #expect(throws: PaperError.invalidState) {
+    try f.b.client.sign(ack, challenge: Frame.challenge(now: f.b.now), note: revised)
+  }
+}
+
+@Test func failedInboxWritesDoNotAuthorizeDeletion() throws {
+  final class FullInbox: Inbox {
+    func contains(friend: Data, direction: UInt8, id: Data, frame: Data) -> Bool { false }
+    func insert(friend: Data, direction: UInt8, id: Data, frame: Data, expires: UInt64) throws {
+      throw PaperError.storage
+    }
+  }
+  let f = try Friends()
+  let note = try f.a.client.seal("retry", for: f.id)
+  let blocked = PaperClient(keys: f.b.keys, inbox: FullInbox(), clock: { f.b.now })
+  #expect(throws: PaperError.storage) { try blocked.receive(note, from: f.id) }
+  let ack = try blocked.challengeRequest(.acknowledge, for: f.id)
+  #expect(throws: PaperError.invalidState) {
+    try blocked.sign(ack, challenge: Frame.challenge(now: f.b.now), note: note)
+  }
+  #expect(try f.b.client.receive(note, from: f.id) == "retry")
+}

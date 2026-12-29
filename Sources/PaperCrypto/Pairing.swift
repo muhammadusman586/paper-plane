@@ -71,6 +71,9 @@ public final class PaperClient {
     guard id.count == 16, let data = try store.load(id) else { throw PaperError.invalidState }
     let p = try PropertyListDecoder().decode(Pair.self, from: data)
     guard p.registration.count == 112, p.id == id, p.role < 2 else { throw PaperError.storage }
+    if let claim = p.claim { try Frame.nested(claim, .claim) }
+    if let confirmation = p.confirmation { try Frame.nested(confirmation, .confirmation) }
+    if let approval = p.approval { try Frame.nested(approval, .approval) }
     if p.phase == .active {
       guard p.remote?.count == 64, p.identity != nil else { throw PaperError.storage }
     } else if p.phase != .burned && p.phase != .revoked {

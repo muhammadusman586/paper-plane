@@ -124,3 +124,15 @@ func changed(_ frame: Frame, _ position: Int) throws -> Frame {
   #expect(throws: PaperError.invalidState) { try f.b.client.seal("blocked", for: f.id) }
   #expect(throws: PaperError.authentication) { try f.b.client.receive(n, from: f.id) }
 }
+
+@Test func damagedSavedClaimFailsClosed() throws {
+  let a = Device()
+  let b = Device()
+  let invite = try a.client.invite()
+  let id = try #require(invite.friendshipID)
+  let confirmation = try a.client.confirm(b.client.claim(invite))
+  var damaged = try b.client.load(id)
+  damaged.claim = Data(count: 3)
+  try b.client.save(damaged)
+  #expect(throws: PaperError.malformed) { try b.client.accept(confirmation) }
+}
