@@ -10,7 +10,7 @@ With Node 22.19.0 or newer (tested on 24.22.3 and 26.13.1), Swift 6 and macOS 14
 2. Compare all eight groups and approve in both windows.
 3. Fold a note and flick it right. Click the white plane on the other side to read it. Done dismisses it.
 
-Waiting means the local copy is retrying. Sent means the relay accepted the note. A friend can be offline without the sender knowing. Run `./trial stop` in a second terminal at the repository root or press Control-C in the first one. Stopping removes the trial stores. The trial uses disposable keys in memory. Use sample notes only.
+Waiting means a note is queued or the app is retrying. Sent means the relay accepted the note. A friend can be offline without the sender knowing. Run `./trial stop` in a second terminal at the repository root or press Control-C in the first one. Stopping removes the trial stores. The trial uses disposable keys in memory. Use sample notes only.
 
 Run `./trial check` to exercise the same startup and stop command with hidden windows. After installing the relay dependencies, run `(cd relay && node desktop.mjs)` for the Swift suite including a hidden two-desktop exchange. See the [screen review](docs/friends/README.md).
 
@@ -20,9 +20,18 @@ From the menu bar plane, choose Quiet Time for an hour, until 8 AM tomorrow in y
 
 Notes expire seven days after sending, even during quiet time. When quiet time ends, open and dismiss each plane to see the next. At most three land per minute.
 
-Choose Remove Friend and confirm once. This Mac blocks the friend, clears waiting notes and erases the friendship keys. Your draft stays in memory. Offline, the other Mac can still queue notes until the relay receives the removal. Paper Plane automatically retries for up to seven days. If it never connects, remote deletion is unconfirmed and the local block remains. Reconnecting requires a fresh invite.
+Choose Remove Friend and confirm once. This Mac blocks the friend, clears waiting notes and erases the friendship keys. Your draft stays in memory. Offline, the other Mac can still queue notes until the relay receives the removal. You can add another friend right away. The Mac keeps the signed removal separately and retries for up to seven days, even after a rejection or restart. If the relay never confirms, remote deletion remains unverified and the local block stays in place. Reconnecting requires a fresh invite.
 
 See the [before and after pictures](docs/quiet-time/README.md).
+
+## When delivery pauses
+
+- **Clock was ahead.** A note dated more than two minutes ahead waits until its time is close enough. Other notes go out in order.
+- **Connection paused.** After two consecutive rejected fetches the Mac keeps your queue and stops sending. You can still open saved notes. Paper Plane checks again about once a minute and resumes on a successful fetch. A pause alone cannot tell you whether a friend removed you. Reset clears saved and queued notes and ends that connection.
+- **No response.** One connection failure ends that sync attempt. A busy or rejected send still lets the app check for incoming notes.
+- **Can’t open your notes.** An empty interrupted setup finishes automatically. If the database is damaged or no longer matches the Keychain, choose Not now to leave the data alone. Start over clears local notes and the connection, then queues a signed removal if the old keys are available. Otherwise, ask your friend to remove you before pairing again. A locked Keychain alone never triggers Start over.
+
+See the [recovery and retry screens](docs/recovery/README.md).
 
 ## One-copy practice
 
