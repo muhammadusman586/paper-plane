@@ -11,7 +11,8 @@ let package = Package(
   targets: [
     .target(name: "Flight"),
     .target(name: "PaperCrypto"),
-    .testTarget(name: "PaperCryptoTests", dependencies: ["PaperCrypto"]),
+    .testTarget(
+      name: "PaperCryptoTests", dependencies: ["PaperCrypto"], resources: [.copy("RFC9180.json")]),
     .executableTarget(name: "PaperPlane", dependencies: ["Flight"]),
     .testTarget(name: "FlightTests", dependencies: ["Flight"]),
     .testTarget(name: "DesktopTests", dependencies: ["PaperPlane"]),
