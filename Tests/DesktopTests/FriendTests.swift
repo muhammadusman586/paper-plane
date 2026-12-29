@@ -1,7 +1,7 @@
 import AppKit
-import PaperCrypto
 import Testing
 
+@testable import PaperCrypto
 @testable import PaperPlane
 
 @MainActor @Test func compareEveryGroup() {
@@ -73,6 +73,8 @@ import Testing
         v.render(link, name: "Ash", waiting: false)
         try capture(v, name)
       }
+      v.render(.blocked, name: "", waiting: false, confirmingReset: true)
+      try capture(v, "confirm-reset")
       v.render(.joining, name: "Sky", waiting: true)
       try capture(v, "offline")
       v.offerReset()
@@ -276,7 +278,39 @@ import Testing
   #expect(b.connected && !b.confirming && sky.note.string == "draft")
   try await b.mailbox.send("fixture")
   b.apply(try await b.mailbox.sync())
-  _ = try await a.mailbox.sync()
+  let received = try await a.mailbox.sync()
+  a.ready = true
+  try await a.mailbox.send("fixture")
+  let paused = DeliveryState(
+    link: .blocked, quietUntil: nil, askFriendToRemove: false, removalPending: false, waiting: true,
+    retrying: true, heldByClock: 0, sent: true, landing: received.landing, shown: false)
+  a.apply(paused)
+  a.secondary()
+  #expect(!a.editing)
+  #expect(a.view.primary.title == "Cancel")
+  guard !a.editing else {
+    await a.changing?.value
+    return
+  }
+  a.apply(paused)
+  #expect(a.view.primary.title == "Cancel")
+  a.primary()
+  #expect(a.view.heading.stringValue == "Connection paused")
+  let kept = try await a.mailbox.load()
+  #expect(kept.waiting && kept.landing != nil && kept.landing == received.landing)
+  a.secondary()
+  a.apply(kept)
+  #expect(ash.editor.contentView === ash.sheet && a.connected)
+  a.secondary()
+  #expect(!a.editing)
+  a.apply(paused)
+  #expect(a.view.primary.title == "Close")
+  a.secondary()
+  a.secondary()
+  await a.changing?.value
+  #expect(a.connected)
+  a.apply(try await a.mailbox.sync())
+  #expect(a.connected && !a.waiting)
   sky.removeFriend()
   b.primary()
   await b.changing?.value
@@ -294,6 +328,13 @@ import Testing
   #expect(saved.state == .reading)
   saved.windowWillClose(Notification(name: NSWindow.willCloseNotification))
   await saved.operation?.value
+  a.secondary()
+  #expect(!a.editing && a.link == .blocked)
+  #expect(a.view.primary.title == "Cancel")
+  #expect(a.view.secondary.keyEquivalent.isEmpty)
+  a.secondary()
+  await a.changing?.value
+  #expect(a.link == .empty && a.removalPending)
 }
 
 @MainActor @Test func quietOptions() throws {
@@ -367,7 +408,8 @@ import Testing
   friends.primary()
   await friends.changing?.value
   #expect(!friends.needsReset && friends.ready && friends.link == .empty)
-  #expect(friends.view.detail.stringValue.contains("ask your friend to remove you"))
+  #expect(friends.view.detail.stringValue.contains("couldn’t close"))
+  #expect(friends.view.detail.stringValue.contains("old friend"))
   _ = try await friends.mailbox.change(.invite)
 }
 
@@ -393,4 +435,43 @@ import Testing
   friends.secondary()
   await friends.changing?.value
   #expect(friends.link == .empty)
+}
+
+@MainActor @Test func pausedCloseAndReturnAreSafe() async throws {
+  _ = NSApplication.shared
+  let desktop = Desktop()
+  desktop.hidden = true
+  desktop.configure()
+  let friends = Friends(
+    desktop, environment: ["PAPER_TRIAL_DIR": FileManager.default.temporaryDirectory.path])
+  desktop.friends = friends
+  friends.ready = true
+  friends.link = .blocked
+  friends.present()
+  let view = friends.view
+  #expect(view.primary.title == "Close")
+  #expect(view.secondary.title == "Reset…")
+  #expect(view.secondary.keyEquivalent.isEmpty)
+  #expect(!view.detail.stringValue.contains("Reset"))
+  let enter = try #require(
+    NSEvent.keyEvent(
+      with: .keyDown, location: .zero, modifierFlags: [], timestamp: 1,
+      windowNumber: desktop.editor.windowNumber,
+      context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false,
+      keyCode: 36))
+  #expect(view.performKeyEquivalent(with: enter))
+  #expect(!friends.editing && friends.link == .blocked)
+  friends.present()
+  friends.secondary()
+  #expect(view.primary.title == "Cancel" && view.primary.keyEquivalent == "\r")
+  #expect(view.secondary.title == "Reset" && view.secondary.keyEquivalent.isEmpty)
+  #expect(view.detail.stringValue.contains("saved and waiting notes"))
+  #expect(view.detail.stringValue.contains("friendship"))
+  #expect(view.performKeyEquivalent(with: enter))
+  #expect(view.primary.title == "Close" && !friends.editing)
+  friends.secondary()
+  desktop.closeNote()
+  #expect(view.primary.title == "Close")
+  await friends.changing?.value
+  withExtendedLifetime(desktop) {}
 }

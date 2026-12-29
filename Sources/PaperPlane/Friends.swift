@@ -8,6 +8,7 @@ actor Mailbox {
     case join(String)
     case approve(Data)
     case cancel
+    case resetPaused
     case quiet(UInt64?)
   }
   private let directory: URL
@@ -42,6 +43,11 @@ actor Mailbox {
     case .join(let value): try current().join(value)
     case .approve(let hash): try current().approve(hash)
     case .cancel: try current().revoke()
+    case .resetPaused:
+      let delivery = try current()
+      let state = try delivery.state()
+      guard state.link == .blocked else { return state }
+      try delivery.revoke()
     case .quiet(let deadline): try current().quiet(until: deadline)
     }
     return try current().state()
@@ -160,12 +166,12 @@ actor Mailbox {
     guard desktop.editor.contentView === view else { return }
     if needsReset {
       view.offerReset()
-    } else if confirming {
+    } else if confirming && connected {
       view.confirmRemoval(error: error)
     } else {
       view.render(
         link, name: name, waiting: waiting, error: error, removalPending: removalPending,
-        askFriendToRemove: askFriendToRemove)
+        askFriendToRemove: askFriendToRemove, confirmingReset: confirming)
     }
     view.primary.isEnabled = (ready || needsReset) && !editing
     view.secondary.isEnabled = (ready || needsReset) && !editing
@@ -185,6 +191,7 @@ actor Mailbox {
       desktop.updateQuietMenu(quietUntil)
     }
     if previous != link {
+      confirming = false
       self.error = nil
       if let copied, board.changeCount == copied {
         board.clearContents()
@@ -199,7 +206,6 @@ actor Mailbox {
       arrival.arrive(shown: state.shown, left: name == "Ash")
     }
     guard connected else {
-      confirming = false
       caption = ""
       if previous == .active {
         desktop.recover()
@@ -236,6 +242,10 @@ actor Mailbox {
     guard !editing else { return }
     confirming = false
     error = nil
+    if link == .blocked {
+      render()
+      return
+    }
     desktop.editor.contentView = desktop.sheet
     desktop.recoverDraft()
   }
@@ -277,7 +287,8 @@ actor Mailbox {
         case .quiet:
           desktop.updateQuietMenu(quietUntil)
           NSSound.beep()
-        case .cancel: self.error = "Couldn’t save the change. Unlock your Mac and try again."
+        case .cancel, .resetPaused:
+          self.error = "Couldn’t save the change. Unlock your Mac and try again."
         default: self.error = "That didn’t work. Check the invite or try a new one."
         }
       }
@@ -287,6 +298,10 @@ actor Mailbox {
   func primary() {
     if needsReset {
       change(.startOver)
+      return
+    }
+    if link == .blocked {
+      if confirming { cancelRemoval() } else { desktop.editor.close() }
       return
     }
     if confirming {
@@ -304,13 +319,23 @@ actor Mailbox {
         render()
       }
     case .compare(let hash): change(.approve(hash))
-    case .blocked: change(.cancel)
     default: break
     }
   }
   func secondary() {
     if needsReset {
       desktop.editor.close()
+    } else if link == .blocked {
+      if confirming {
+        if let event = NSApp.currentEvent, event.type == .leftMouseUp, event.clickCount > 1 {
+          return
+        }
+        change(.resetPaused)
+      } else {
+        confirming = true
+        error = nil
+        render()
+      }
     } else if confirming {
       cancelRemoval()
     } else if link == .empty {
@@ -321,7 +346,7 @@ actor Mailbox {
         return
       }
       change(.join(content.trimmingCharacters(in: .whitespacesAndNewlines)), pastedAt: pastedAt)
-    } else {
+    } else if !connected && link != .removing {
       change(.cancel)
     }
   }

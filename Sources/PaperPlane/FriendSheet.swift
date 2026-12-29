@@ -40,6 +40,7 @@ import PaperCrypto
     if sender === primary { action?() } else { alternate?() }
   }
   func offerReset() {
+    primary.keyEquivalent = ""
     heading.stringValue = "Can’t open your notes"
     detail.stringValue =
       "Starting over clears saved notes and your connection on this Mac. You’ll need a new invite."
@@ -51,6 +52,7 @@ import PaperCrypto
   }
 
   func confirmRemoval(error: String?) {
+    primary.keyEquivalent = ""
     heading.stringValue = "Remove this friend?"
     detail.stringValue =
       error
@@ -64,8 +66,10 @@ import PaperCrypto
 
   func render(
     _ link: DeliveryState.Link, name: String, waiting: Bool, error: String? = nil,
-    removalPending: Bool = false, askFriendToRemove: Bool = false
+    removalPending: Bool = false, askFriendToRemove: Bool = false, confirmingReset: Bool = false
   ) {
+    primary.keyEquivalent = link == .blocked ? "\r" : ""
+    primary.keyEquivalentModifierMask = []
     var title = name.isEmpty ? "Add a friend" : "\(name) · Add a friend"
     var text = "Make an invite or paste the one your friend sent you."
     var main = "Make invite"
@@ -74,7 +78,8 @@ import PaperCrypto
     switch link {
     case .empty:
       if askFriendToRemove {
-        text = "Please ask your friend to remove you."
+        text =
+          "This Mac couldn’t close your old connection. Ask your old friend to remove you, then add a friend."
       } else if removalPending {
         text =
           "You can add a friend now. We’ll keep trying to close the old connection for up to 7 days."
@@ -102,11 +107,17 @@ import PaperCrypto
       main = "Approve"
       other = "Don’t match"
     case .blocked:
-      title = "Connection paused"
-      text =
-        "We’ll retry in a minute. You can read saved notes. Reset clears them and ends the friendship."
-      main = "Reset"
-      other = ""
+      if confirmingReset {
+        title = "Reset this connection?"
+        text = "This will delete saved and waiting notes and end the friendship."
+        main = "Cancel"
+        other = "Reset"
+      } else {
+        title = "Connection paused"
+        text = "We’ll keep trying. You can still read saved notes."
+        main = "Close"
+        other = "Reset…"
+      }
     case .removing:
       title = "Connection closed"
       text = "Blocked on this Mac. We’ll keep trying to finish removal for up to 7 days."
