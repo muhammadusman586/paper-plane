@@ -154,6 +154,17 @@ try {
   console.log(
     "PASS restored relay removes old friend across restarts and new pairing",
   );
+  await c("send13", "sync", "sent");
+  await e("sync");
+  await relay.close();
+  relay = await start(0, join(root, "lost"));
+  await e("sync", "blocked", "land", "read13", "refused");
+  await relay.close();
+  relay = await start(0, db);
+  await e("minute", "sync", "active");
+  console.log(
+    "PASS saved note readable while suspended and restored relay resumes delivery",
+  );
 } finally {
   proxy.close();
   proxy.closeAllConnections();

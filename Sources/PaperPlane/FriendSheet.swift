@@ -62,14 +62,23 @@ import PaperCrypto
     secondary.isHidden = false
   }
 
-  func render(_ link: DeliveryState.Link, name: String, waiting: Bool, error: String? = nil) {
+  func render(
+    _ link: DeliveryState.Link, name: String, waiting: Bool, error: String? = nil,
+    removalPending: Bool = false, askFriendToRemove: Bool = false
+  ) {
     var title = name.isEmpty ? "Add a friend" : "\(name) · Add a friend"
     var text = "Make an invite or paste the one your friend sent you."
     var main = "Make invite"
     var other = "Paste invite"
     code.stringValue = ""
     switch link {
-    case .empty: break
+    case .empty:
+      if askFriendToRemove {
+        text = "Please ask your friend to remove you."
+      } else if removalPending {
+        text =
+          "You can add a friend now. We’ll keep trying to close the old connection for up to 7 days."
+      }
     case .invited:
       title = "Invite ready"
       text = "Send it privately to one friend. It works once and expires in 10 minutes."
@@ -93,8 +102,9 @@ import PaperCrypto
       main = "Approve"
       other = "Don’t match"
     case .blocked:
-      title = "Connection blocked"
-      text = "This friendship can’t send or receive notes."
+      title = "Connection paused"
+      text =
+        "We’ll retry in a minute. You can read saved notes. Reset clears them and ends the friendship."
       main = "Reset"
       other = ""
     case .removing:

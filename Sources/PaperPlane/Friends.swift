@@ -61,6 +61,9 @@ actor Mailbox {
   var link = DeliveryState.Link.empty
   var waiting = false
   var retrying = false
+  var heldByClock = 0
+  var removalPending = false
+  var askFriendToRemove = false
   var caption = ""
   var connected: Bool { link == .active }
   var incoming: Incoming?
@@ -160,7 +163,9 @@ actor Mailbox {
     } else if confirming {
       view.confirmRemoval(error: error)
     } else {
-      view.render(link, name: name, waiting: waiting, error: error)
+      view.render(
+        link, name: name, waiting: waiting, error: error, removalPending: removalPending,
+        askFriendToRemove: askFriendToRemove)
     }
     view.primary.isEnabled = (ready || needsReset) && !editing
     view.secondary.isEnabled = (ready || needsReset) && !editing
@@ -172,6 +177,9 @@ actor Mailbox {
     link = state.link
     waiting = state.waiting
     retrying = state.retrying && connected
+    heldByClock = connected ? state.heldByClock : 0
+    removalPending = state.removalPending
+    askFriendToRemove = state.askFriendToRemove
     if state.quietUntil != quietUntil {
       quietUntil = state.quietUntil
       desktop.updateQuietMenu(quietUntil)
@@ -184,6 +192,12 @@ actor Mailbox {
       copied = nil
     }
     if let incoming, incoming.message != state.landing { incoming.retire() }
+    if !confirming, incoming == nil, let id = state.landing {
+      let arrival = Incoming(id, mailbox: mailbox, hidden: desktop.hidden)
+      incoming = arrival
+      arrival.finished = { [weak self] in self?.incoming = nil }
+      arrival.arrive(shown: state.shown, left: name == "Ash")
+    }
     guard connected else {
       confirming = false
       caption = ""
@@ -205,12 +219,7 @@ actor Mailbox {
     let label = name.isEmpty ? "Friend" : name
     caption = label + (waiting ? " · Waiting · " : state.sent ? " · Sent · " : " · ")
     if desktop.state == .writing && !desktop.sending { desktop.updateCount() }
-    if incoming == nil, let id = state.landing {
-      let arrival = Incoming(id, mailbox: mailbox, hidden: desktop.hidden)
-      incoming = arrival
-      arrival.finished = { [weak self] in self?.incoming = nil }
-      arrival.arrive(shown: state.shown, left: name == "Ash")
-    }
+
   }
 
   func askToRemove() {

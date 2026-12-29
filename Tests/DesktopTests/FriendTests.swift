@@ -140,6 +140,10 @@ import Testing
       try capture(v, "retry")
       v.render(.removing, name: "", waiting: true)
       try capture(v, "removing")
+      v.render(.empty, name: "", waiting: false, removalPending: true)
+      try capture(v, "pending")
+      v.render(.empty, name: "", waiting: false, askFriendToRemove: true)
+      try capture(v, "missing-keys")
       d.editor.contentView = d.sheet
       d.note.stringValue = "Coffee after the rain?"
       let friends = Friends(d)
@@ -157,6 +161,12 @@ import Testing
       friends.retrying = true
       d.updateCount()
       try capture(d.sheet, "retrying")
+      friends.retrying = false
+      for count in [1, 2] {
+        friends.heldByClock = count
+        d.updateCount()
+        try capture(d.sheet, "clock-\(count)")
+      }
       d.friends = nil
       d.updateCount()
       try capture(d.plane, "landed")
@@ -264,6 +274,9 @@ import Testing
   #expect(b.confirming && b.view.primary.title == "Remove")
   b.secondary()
   #expect(b.connected && !b.confirming && sky.note.string == "draft")
+  try await b.mailbox.send("fixture")
+  b.apply(try await b.mailbox.sync())
+  _ = try await a.mailbox.sync()
   sky.removeFriend()
   b.primary()
   await b.changing?.value
@@ -272,6 +285,15 @@ import Testing
   #expect(b.link == .empty && sky.note.string == "draft")
   a.apply(try await a.mailbox.sync())
   #expect(a.link == .blocked)
+  let saved = try #require(a.incoming)
+  saved.tick(saved.began + 2)
+  await saved.operation?.value
+  saved.advance()
+  await saved.operation?.value
+  saved.tick(saved.began + 2)
+  #expect(saved.state == .reading)
+  saved.windowWillClose(Notification(name: NSWindow.willCloseNotification))
+  await saved.operation?.value
 }
 
 @MainActor @Test func quietOptions() throws {
@@ -345,6 +367,7 @@ import Testing
   friends.primary()
   await friends.changing?.value
   #expect(!friends.needsReset && friends.ready && friends.link == .empty)
+  #expect(friends.view.detail.stringValue.contains("ask your friend to remove you"))
   _ = try await friends.mailbox.change(.invite)
 }
 
