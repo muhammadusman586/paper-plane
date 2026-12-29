@@ -13,7 +13,19 @@ class Desktop: NSObject, NSApplicationDelegate {
   let panel = NSPanel(
     contentRect: NSRect(x: 0, y: 0, width: 112, height: 112),
     styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-  var state = State.writing
+  private(set) var state = State.writing {
+    didSet {
+      clock?.invalidate()
+      clock = nil
+      panel.ignoresMouseEvents = state != .ready && state != .landed
+      guard state == .folding || state == .flying || state == .opening else { return }
+      let timer = Timer(
+        timeInterval: 1 / 60, target: self, selector: #selector(refresh), userInfo: nil,
+        repeats: true)
+      clock = timer
+      RunLoop.main.add(timer, forMode: .common)
+    }
+  }
   var screenForLaunch = CGRect.zero
   var flight: Flight?
   var began = 0.0
@@ -22,7 +34,7 @@ class Desktop: NSObject, NSApplicationDelegate {
   var offset = CGPoint.zero
   var moved = false
   var status: NSStatusItem?
-  var clock: Timer?
+  private(set) var clock: Timer?
   var now: Double { ProcessInfo.processInfo.systemUptime }
   var reduced: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
   var center: CGPoint { CGPoint(x: panel.frame.midX, y: panel.frame.midY) }
@@ -35,10 +47,6 @@ class Desktop: NSObject, NSApplicationDelegate {
     status?.menu = NSApp.mainMenu?.items.first?.submenu?.copy() as? NSMenu
     editor.center()
     showEditor()
-    clock = Timer(
-      timeInterval: 1 / 60, target: self, selector: #selector(refresh), userInfo: nil, repeats: true
-    )
-    RunLoop.main.add(clock!, forMode: .common)
   }
 
   func showEditor() { editor.makeKeyAndOrderFront(nil) }
@@ -122,7 +130,6 @@ class Desktop: NSObject, NSApplicationDelegate {
         return
       }
       let p = CGPoint(x: editor.frame.midX, y: editor.frame.midY)
-      panel.ignoresMouseEvents = true
       state = .folding
       began = now
       place(screen(p).insetBy(dx: 56, dy: 56).fit(p), folded: 0)
@@ -130,7 +137,6 @@ class Desktop: NSObject, NSApplicationDelegate {
       showPanel()
     case .ready: launch(CGPoint(x: 1100, y: 180))
     case .landed:
-      panel.ignoresMouseEvents = true
       state = .opening
       began = now
     case .reading: recover()
@@ -194,7 +200,6 @@ class Desktop: NSObject, NSApplicationDelegate {
   }
   func launch(_ velocity: CGPoint) {
     grab = nil
-    panel.ignoresMouseEvents = true
     state = .flying
     began = now
     screenForLaunch = screen(center)
@@ -226,10 +231,7 @@ class Desktop: NSObject, NSApplicationDelegate {
         state = flight.delivered ? .landed : .ready
       }
     }
-    let interactive = state == .ready || state == .landed
-    let ignore =
-      !interactive || (grab == nil && !plane.contains(panel.mouseLocationOutsideOfEventStream))
-    if panel.ignoresMouseEvents != ignore { panel.ignoresMouseEvents = ignore }
+
   }
 }
 

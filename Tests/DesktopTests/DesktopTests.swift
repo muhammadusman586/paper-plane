@@ -58,3 +58,36 @@ private final class HiddenDesktop: Desktop {
   #expect(d.state == .landed)
   #expect(!d.panel.isVisible && !d.editor.isVisible)
 }
+
+@MainActor @Test func timerOnlyRunsDuringAnimation() throws {
+  _ = NSApplication.shared
+  let d = HiddenDesktop()
+  d.configure()
+  defer { d.recover() }
+  #expect(d.clock == nil)
+  d.note.stringValue = "test"
+  d.advance()
+  let fold = try #require(d.clock)
+  #expect(fold.isValid && d.panel.ignoresMouseEvents)
+  d.tick(d.began + 1)
+  #expect(!fold.isValid && d.clock == nil)
+  #expect(!d.panel.isOpaque && d.panel.backgroundColor == .clear && !d.panel.ignoresMouseEvents)
+  d.launch(.zero)
+  let drop = try #require(d.clock)
+  d.tick(d.began + 1)
+  #expect(!drop.isValid && d.clock == nil && d.state == .ready)
+  d.advance()
+  let flight = try #require(d.clock)
+  #expect(flight.isValid && d.panel.ignoresMouseEvents)
+  d.tick(d.began + 10)
+  #expect(!flight.isValid && d.clock == nil && !d.panel.ignoresMouseEvents)
+  d.advance()
+  let opening = try #require(d.clock)
+  d.tick(d.began + 1)
+  #expect(!opening.isValid && d.clock == nil && d.state == .reading)
+  d.recover()
+  d.advance()
+  let interrupted = try #require(d.clock)
+  d.recover()
+  #expect(!interrupted.isValid && d.clock == nil)
+}
