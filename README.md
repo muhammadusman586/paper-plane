@@ -1,15 +1,27 @@
 # Paper Plane
 
-Write a note, fold it and throw it. It lands on your friend's Mac.
+Write a note, fold it and throw it across your Mac. [The plan](docs/PLAN.md) covers future sharing.
 
-Status: in development. See [the plan](docs/PLAN.md).
+## Try it
 
-## Try the one-Mac throw
+On macOS 14 or newer with a Swift 6 toolchain, run this from the repository root.
 
-On macOS 14 or newer with a Swift 6 toolchain, run `swift test` and `swift run PaperPlane`.
+```sh
+./build-app.sh --run
+```
 
-Write up to 120 characters. Click Fold, grab the paper and flick right. A gentle throw drops for another try. A fast one loops. The display where you release plays both ends of the trip. Click the landed plane to read it.
+This builds and opens an ad hoc signed `.build/Paper Plane.app`. Nothing is installed. Omit `--run` to build only. Run `swift test` for the tests.
 
-With Paper Plane active, use ⌘Return for each step, ⌘B to bring the note back and ⌘Q to quit. The menu bar plane also offers these commands. Reduce Motion skips travel and folding.
+Write up to 120 characters. The type shrinks for longer notes. If even the smallest type cannot fit all the lines, line breaks become spaces.
 
-This is a local prototype with temporary artwork. It keeps one note in memory. Closing the window keeps it for Bring Back Note. Quitting loses it. There is no network or delivery to another Mac.
+Click Fold, then flick the plane right. A gentle throw drops for another try. A fast one loops. A click throws at normal speed. Click the landed plane to read the note, then Edit to change it.
+
+Use the plane in the menu bar or these shortcuts while Paper Plane is active.
+
+- ⌘Return folds, throws, opens or edits.
+- ⌘W closes the note and keeps the draft.
+- ⌘B brings the note back.
+- ⌘N starts a blank note. Use ⌘B while it is empty to restore the previous draft.
+- ⌘Q quits and clears notes from memory.
+
+Reduce Motion skips the animation. Notes stay on this Mac, in memory only.

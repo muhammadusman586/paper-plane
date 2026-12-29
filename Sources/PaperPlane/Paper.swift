@@ -107,7 +107,7 @@ struct Paper {
     return P(x: x, y: y * cos(pitch) + v.z * sin(pitch) - 21 * blend)
   }
 
-  func draw(_ c: CGContext, lift: Double) {
+  func draw(_ c: CGContext, lift: Double, transform: CGAffineTransform) {
     let panels = faces().sorted { a, b in
       if a.layer != b.layer { return a.layer > b.layer }
       return a.vertices.map(\.y).reduce(0, +) > b.vertices.map(\.y).reduce(0, +)
@@ -125,7 +125,7 @@ struct Paper {
       cast.addPath(path(signed < 0 ? Array(points.reversed()) : points))
     }
     c.saveGState()
-    let shift = CGSize(width: -2400, height: 0).applying(c.ctm.inverted())
+    let shift = CGSize(width: -2400, height: 0).applying(transform.inverted())
     c.translateBy(x: shift.width, y: shift.height)
     c.setShadow(
       offset: CGSize(width: 2400 + 5 + lift * 12, height: -4 - lift * 38), blur: 23 + lift * 22,
