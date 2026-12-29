@@ -41,7 +41,9 @@ const schema = [
 
 export class Store {
   private sql: SqlStorage;
-  constructor(private storage: DurableObjectStorage) {
+  private storage: DurableObjectStorage;
+  constructor(storage: DurableObjectStorage) {
+    this.storage = storage;
     this.sql = storage.sql;
     for (const statement of schema) this.sql.exec(statement);
   }
