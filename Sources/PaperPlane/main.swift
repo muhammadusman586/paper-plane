@@ -4,20 +4,27 @@ import Flight
 @MainActor
 class Desktop: NSObject, NSApplicationDelegate {
   enum State { case writing, folding, ready, flying, landed, opening, reading }
-  let editor = NSWindow(
-    contentRect: NSRect(x: 0, y: 0, width: 360, height: 190), styleMask: [.titled, .closable],
+  let editor = NoteWindow(
+    contentRect: NSRect(x: 0, y: 0, width: 388, height: 266), styleMask: [.borderless, .closable],
     backing: .buffered, defer: false)
-  let note = NSTextField()
-  let button = NSButton()
-  let plane = PlaneView(frame: NSRect(x: 0, y: 0, width: 112, height: 112))
-  let panel = NSPanel(
-    contentRect: NSRect(x: 0, y: 0, width: 112, height: 112),
-    styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+  let sheet = Sheet()
+  let count = NSTextField(labelWithString: "")
+  let note = Note(frame: NSRect(x: 49, y: 77, width: 290, height: 138))
+  let button = FoldButton()
+  let plane = PlaneView(frame: NSRect(x: 0, y: 0, width: 448, height: 448))
+  let panel = PlanePanel(
+    contentRect: NSRect(x: 0, y: 0, width: 448, height: 448), styleMask: [.borderless],
+    backing: .buffered, defer: false)
+  private var previousDraft: String?
+  private var localMouse: Any?
+  private var globalMouse: Any?
   private(set) var state = State.writing {
     didSet {
       clock?.invalidate()
       clock = nil
       panel.ignoresMouseEvents = state != .ready && state != .landed
+      plane.setAccessibilityLabel(state == .landed ? "Landed plane, open note" : "Throw plane")
+      trackPointer()
       guard state == .folding || state == .flying || state == .opening else { return }
       let timer = Timer(
         timeInterval: 1 / 60, target: self, selector: #selector(refresh), userInfo: nil,
@@ -49,16 +56,53 @@ class Desktop: NSObject, NSApplicationDelegate {
     showEditor()
   }
 
-  func showEditor() { editor.makeKeyAndOrderFront(nil) }
-  func showPanel() { panel.orderFrontRegardless() }
+  func showEditor() {
+    NSApp.activate()
+    editor.makeKeyAndOrderFront(nil)
+    editor.makeFirstResponder(note)
+  }
+  func showPanel() { panel.makeKeyAndOrderFront(nil) }
+
+  func syncMouse(at point: CGPoint? = nil) {
+    guard grab == nil, state == .ready || state == .landed else { return }
+    panel.ignoresMouseEvents = !plane.contains(point ?? panel.mouseLocationOutsideOfEventStream)
+  }
+
+  func trackPointer() {
+    if let localMouse { NSEvent.removeMonitor(localMouse) }
+    if let globalMouse { NSEvent.removeMonitor(globalMouse) }
+    localMouse = nil
+    globalMouse = nil
+    guard panel.isVisible, state == .ready || state == .landed else { return }
+    syncMouse()
+    localMouse = NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { [weak self] event in
+      self?.syncMouse()
+      return event
+    }
+    globalMouse = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { [weak self] _ in
+      self?.syncMouse()
+    }
+  }
+
+  @objc func newNote() {
+    if !note.string.isEmpty { previousDraft = note.string }
+    note.stringValue = ""
+    recoverDraft()
+  }
+  @objc func closeNote() { editor.close() }
   func configure() {
     let menu = NSMenu()
     let items = NSMenu()
     menu.addItem(withTitle: "Paper Plane", action: nil, keyEquivalent: "").submenu = items
-    items.addItem(withTitle: "Fold / Throw / Open", action: #selector(advance), keyEquivalent: "\r")
-      .target = self
+    items.addItem(withTitle: "New Note", action: #selector(newNote), keyEquivalent: "n").target =
+      self
     items.addItem(withTitle: "Bring Back Note", action: #selector(recover), keyEquivalent: "b")
       .target = self
+    items.addItem(withTitle: "Fold / Throw / Open", action: #selector(advance), keyEquivalent: "\r")
+      .target = self
+    items.addItem(withTitle: "Close Note", action: #selector(closeNote), keyEquivalent: "w")
+      .target = self
+    items.addItem(.separator())
     items.addItem(
       withTitle: "Quit Paper Plane", action: #selector(NSApplication.terminate(_:)),
       keyEquivalent: "q")
@@ -71,22 +115,44 @@ class Desktop: NSObject, NSApplicationDelegate {
         keyEquivalent: key)
     }
     NSApp.mainMenu = menu
-    editor.title = "Paper Plane · One Mac"
+    editor.title = "Paper Plane"
     editor.isReleasedWhenClosed = false
-    let hint = NSTextField(
-      labelWithString: "Flick right or press ⌘↩ to throw. Click to open.   ⌘Q quits.")
-    hint.frame = NSRect(x: 18, y: 16, width: 332, height: 20)
-    hint.font = .systemFont(ofSize: 12)
-    note.frame = NSRect(x: 18, y: 96, width: 324, height: 88)
-    note.placeholderString = "A short note, up to 120 characters"
-    note.cell?.wraps = true
-    button.frame = NSRect(x: 105, y: 45, width: 150, height: 32)
+    editor.isOpaque = false
+    editor.backgroundColor = .clear
+    editor.hasShadow = false
+    editor.isMovableByWindowBackground = true
+    editor.contentView = sheet
+    note.isRichText = false
+    note.importsGraphics = false
+    note.drawsBackground = false
+    note.isVerticallyResizable = false
+    note.isHorizontallyResizable = false
+    note.textContainer?.lineFragmentPadding = 0
+    note.textContainer?.containerSize = CGSize(width: 290, height: CGFloat.greatestFiniteMagnitude)
+    note.textContainer?.widthTracksTextView = true
+    note.textContainer?.heightTracksTextView = false
+    note.insertionPointColor = NSColor(cgColor: color(0xe6ac00))!
+    note.textColor = .labelColor
+    note.setAccessibilityLabel("Note, up to 120 characters")
+    count.frame = NSRect(x: 48, y: 53, width: 185, height: 16)
+    count.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+    count.textColor = .secondaryLabelColor
+    note.changed = { [weak self] in self?.updateCount() }
+    note.fit()
+    button.frame = NSRect(x: 273, y: 45, width: 69, height: 31)
+    button.isBordered = false
     button.title = "Fold"
+    button.setAccessibilityLabel("Fold note")
     button.target = self
     button.action = #selector(advance)
-    button.bezelStyle = .rounded
-    for view in [hint, note, button] { editor.contentView?.addSubview(view) }
+    button.keyEquivalent = "\r"
+    button.keyEquivalentModifierMask = .command
+    for view in [note, count, button] { sheet.addSubview(view) }
     editor.initialFirstResponder = note
+    plane.setAccessibilityElement(true)
+    plane.setAccessibilityRole(.button)
+    plane.activate = { [weak self] in self?.advance() }
+    panel.acceptsMouseMovedEvents = true
     panel.contentView = plane
     panel.isOpaque = false
     panel.backgroundColor = .clear
@@ -95,9 +161,25 @@ class Desktop: NSObject, NSApplicationDelegate {
     panel.level = .floating
     panel.ignoresMouseEvents = true
     panel.isMovable = false
+    panel.isReleasedWhenClosed = false
     plane.press = { [weak self] e in self?.down(e) }
     plane.drag = { [weak self] e in self?.drag(e) }
     plane.release = { [weak self] e in self?.up(e) }
+  }
+
+  func updateCount() {
+    count.stringValue = "\(note.string.count) / 120"
+    button.isEnabled =
+      !note.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      && note.string.count <= Note.limit
+  }
+
+  func captureSheet() {
+    sheet.layoutSubtreeIfNeeded()
+    if let image = sheet.bitmapImageRepForCachingDisplay(in: sheet.bounds) {
+      sheet.cacheDisplay(in: sheet.bounds, to: image)
+      plane.snapshot = image
+    }
   }
 
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -114,7 +196,7 @@ class Desktop: NSObject, NSApplicationDelegate {
   }
 
   func place(_ point: CGPoint, angle: Double = 0, folded: Double = 1) {
-    panel.setFrameOrigin(CGPoint(x: point.x - 56, y: point.y - 56))
+    panel.setFrameOrigin(CGPoint(x: point.x - plane.bounds.midX, y: point.y - plane.bounds.midY))
     plane.angle = angle
     plane.folded = folded
     plane.needsDisplay = true
@@ -123,20 +205,24 @@ class Desktop: NSObject, NSApplicationDelegate {
   @objc func advance() {
     switch state {
     case .writing:
-      guard !note.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-        note.stringValue.count <= 120
-      else {
-        editor.title = "Write 1–120 characters"
-        return
-      }
+      guard button.isEnabled, !note.hasMarkedText() else { return }
+      captureSheet()
       let p = CGPoint(x: editor.frame.midX, y: editor.frame.midY)
       state = .folding
       began = now
-      place(screen(p).insetBy(dx: 56, dy: 56).fit(p), folded: 0)
+      place(screen(p).insetBy(dx: 168, dy: 106).fit(p), folded: 0)
       editor.orderOut(nil)
       showPanel()
     case .ready: launch(CGPoint(x: 1100, y: 180))
     case .landed:
+      sheet.read = true
+      note.isEditable = false
+      note.isSelectable = true
+      note.setSelectedRange(NSRange(location: 0, length: 0))
+      count.stringValue = Date.now.formatted(date: .omitted, time: .shortened)
+      button.title = "Edit"
+      button.setAccessibilityLabel("Edit note")
+      captureSheet()
       state = .opening
       began = now
     case .reading: recover()
@@ -146,10 +232,7 @@ class Desktop: NSObject, NSApplicationDelegate {
   func readNote() {
     state = .reading
     panel.orderOut(nil)
-    note.isEditable = false
-    note.isSelectable = true
-    button.title = "Edit & rethrow"
-    editor.title = "Delivered on this Mac"
+    plane.snapshot = nil
     let frame = screen(center).insetBy(dx: editor.frame.width / 2, dy: editor.frame.height / 2)
     let p = frame.fit(center)
     editor.setFrameOrigin(
@@ -158,14 +241,27 @@ class Desktop: NSObject, NSApplicationDelegate {
   }
 
   @objc func recover() {
+    if note.string.isEmpty, let previousDraft {
+      note.stringValue = previousDraft
+      self.previousDraft = nil
+    }
+    recoverDraft()
+  }
+
+  private func recoverDraft() {
     panel.orderOut(nil)
     grab = nil
     plane.clip = nil
     flight = nil
+    plane.lift = 0
+    plane.bank = 0
     state = .writing
     note.isEditable = true
+    sheet.read = false
+    plane.snapshot = nil
     button.title = "Fold"
-    editor.title = "Paper Plane · One Mac"
+    button.setAccessibilityLabel("Fold note")
+    updateCount()
     showEditor()
   }
 
@@ -190,13 +286,16 @@ class Desktop: NSObject, NSApplicationDelegate {
   }
   func up(_ event: NSEvent) {
     guard grab != nil else { return }
-    defer { grab = nil }
+    defer {
+      grab = nil
+      if panel.isVisible { syncMouse() }
+    }
     if state == .landed {
       advance()
       return
     }
     drag(event)
-    if moved { launch(gesture.velocity) }
+    if moved { launch(gesture.velocity) } else { advance() }
   }
   func launch(_ velocity: CGPoint) {
     grab = nil
@@ -211,19 +310,30 @@ class Desktop: NSObject, NSApplicationDelegate {
     guard state != .writing && state != .reading else { return }
     let elapsed = time - began
     if state == .opening {
-      let u = reduced ? 1 : min(1, elapsed / 0.32)
-      place(center, folded: 1 - u)
+      let u = reduced ? 1 : min(1, elapsed / 0.85)
+      place(center, folded: 1 - ease(u))
       if u == 1 { readNote() }
       return
     }
     if state == .folding {
-      let u = reduced ? 1 : min(1, elapsed / 0.42)
-      place(center, folded: u)
-      if u == 1 { state = .ready }
+      let u = reduced ? 1 : min(1, elapsed / 0.92)
+      place(center, folded: ease(u))
+      if u == 1 {
+        plane.snapshot = nil
+        state = .ready
+      }
     }
     if let flight {
       let pose = flight.pose(at: reduced ? flight.duration : elapsed)
-      place(pose.center, angle: pose.angle)
+      plane.lift = reduced ? 0 : ease(elapsed / 0.26) * ease((flight.duration - elapsed) / 0.28)
+      plane.bank = 0.17 * sin(elapsed * 6) * plane.lift
+      let safe = screenForLaunch.insetBy(dx: 116, dy: 76)
+      let end = safe.fit(pose.center)
+      let settle = reduced ? 1 : ease(1 - (flight.duration - elapsed) / 0.28)
+      place(
+        CGPoint(
+          x: pose.center.x + (end.x - pose.center.x) * settle,
+          y: pose.center.y + (end.y - pose.center.y) * settle), angle: pose.angle)
       plane.clip = screenForLaunch.offsetBy(dx: -panel.frame.minX, dy: -panel.frame.minY)
       if reduced || elapsed >= flight.duration {
         plane.clip = nil
@@ -237,6 +347,6 @@ class Desktop: NSObject, NSApplicationDelegate {
 
 let app = NSApplication.shared
 let desktop = Desktop()
-app.setActivationPolicy(.regular)
+app.setActivationPolicy(.accessory)
 app.delegate = desktop
 app.run()

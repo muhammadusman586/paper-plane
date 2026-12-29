@@ -5,56 +5,48 @@ final class PlaneView: NSView {
   var press: ((NSEvent) -> Void)?
   var drag: ((NSEvent) -> Void)?
   var release: ((NSEvent) -> Void)?
+  var activate: (() -> Void)?
   var clip: CGRect?
   var angle = 0.0
   var folded = 1.0
+  var lift = 0.0
+  var bank = 0.0
+  var snapshot: NSBitmapImageRep?
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
   override func mouseDown(with event: NSEvent) { press?(event) }
   override func mouseDragged(with event: NSEvent) { drag?(event) }
   override func mouseUp(with event: NSEvent) { release?(event) }
-
-  private var faces: [NSBezierPath] {
-    let flat = [
-      CGPoint(x: -38, y: 28), CGPoint(x: 38, y: 28), CGPoint(x: 38, y: -28),
-      CGPoint(x: -38, y: -28),
-    ]
-    let dart = [
-      CGPoint(x: -44, y: 23), CGPoint(x: 49, y: 7), CGPoint(x: -14, y: -26), CGPoint(x: -23, y: -3),
-    ]
-    let points = zip(flat, dart).map { a, b in
-      CGPoint(x: a.x + folded * (b.x - a.x), y: a.y + folded * (b.y - a.y))
-    }
-    let keel = CGPoint(x: -23, y: -3 - 22 * folded)
-    var transform = AffineTransform()
-    transform.translate(x: bounds.midX, y: bounds.midY)
-    transform.rotate(byRadians: angle)
-    return [
-      [points[0], points[1], points[3]], [points[3], points[1], keel],
-      [keel, points[1], points[2]],
-    ].map { vertices in
-      let path = NSBezierPath()
-      path.move(to: vertices[0])
-      vertices.dropFirst().forEach { path.line(to: $0) }
-      path.close()
-      path.transform(using: transform)
-      return path
-    }
+  override func accessibilityPerformPress() -> Bool {
+    guard let activate else { return false }
+    activate()
+    return true
   }
-
-  func contains(_ point: CGPoint) -> Bool { faces.contains { $0.contains(point) } }
+  var paper: Paper { Paper(t: folded, bank: bank) }
+  var transform: CGAffineTransform {
+    let scale = 1 - folded * (0.35 + 0.22 * lift)
+    return CGAffineTransform(translationX: bounds.midX, y: bounds.midY)
+      .rotated(by: (angle - 0.39) * lift + 0.22 * folded * (1 - lift))
+      .scaledBy(x: scale, y: scale)
+  }
+  func contains(_ point: CGPoint) -> Bool {
+    guard bounds.contains(point), clip?.contains(point) != false else { return false }
+    let local = point.applying(transform.inverted())
+    let model = paper
+    return model.faces().contains { path($0.vertices.map(model.project)).contains(local) }
+  }
   override func draw(_ dirtyRect: NSRect) {
     NSColor.clear.setFill()
     dirtyRect.fill(using: .copy)
     clip?.clip()
-    let colors = [
-      NSColor.white, NSColor(calibratedWhite: 0.52, alpha: 1),
-      NSColor(calibratedWhite: 0.91, alpha: 1),
-    ]
-    for (face, color) in zip(faces, colors) {
-      color.setFill()
-      face.fill()
-      NSColor(calibratedWhite: 0.18, alpha: 1).setStroke()
-      face.stroke()
+    let c = NSGraphicsContext.current!.cgContext
+    c.concatenate(transform)
+    if folded > 0 { paper.draw(c, lift: lift, transform: transform) }
+    if folded < 0.035, let snapshot {
+      c.setAlpha(1 - ease(folded / 0.035))
+      snapshot.draw(
+        in: CGRect(
+          x: -snapshot.size.width / 2, y: -snapshot.size.height / 2, width: snapshot.size.width,
+          height: snapshot.size.height))
     }
   }
 }
