@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+case "${1:-start}" in
+  start|check)
+    swift build --product PaperPlane
+    if [ ! -d relay/node_modules/miniflare ]; then
+      (cd relay && npm ci --no-fund --no-audit)
+    fi
+    ;;
+  stop) ;;
+  *) echo 'Use ./trial start, ./trial stop or ./trial check'; exit 2 ;;
+esac
+cd relay
+exec node trial.mjs "${1:-start}"
