@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 
 public enum PaperError: Error {
-  case malformed, expired, invalidState, authentication, duplicate, storage
+  case malformed, expired, invalidState, authentication, duplicate, storage, mismatch
 }
 
 func requireWire(_ test: Bool) throws {
@@ -171,6 +171,12 @@ public struct Frame: Sendable, Equatable {
   }
 
   public var inviteString: String? { kind == .invite ? bytes.urlString : nil }
+
+  func checkSigningTime(_ now: UInt64) throws {
+    guard kind == .challenge else { throw PaperError.malformed }
+    let expiry = bytes.number(37)
+    guard expiry > now ? expiry - now <= 180 : now - expiry < 120 else { throw PaperError.expired }
+  }
 
   func current(_ now: UInt64) throws {
     let start: UInt64

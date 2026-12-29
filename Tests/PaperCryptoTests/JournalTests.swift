@@ -5,12 +5,18 @@ import Testing
 
 private final class InterruptibleKeys: KeyStorage {
   var marker: Data?
+  var locked = false
+  var interruptAfterBlock = false
   var failBefore = false
   var failAfter = false
-  func load(_ id: Data) throws -> Data? { marker }
+  func load(_ id: Data) throws -> Data? {
+    if locked { throw PaperError.storage }
+    return marker
+  }
   func save(_ value: Data, for id: Data) throws {
     if failBefore { throw PaperError.storage }
     marker = value
+    if interruptAfterBlock { failBefore = true }
     if failAfter { throw PaperError.storage }
   }
   func remove(_ id: Data) { marker = nil }
@@ -35,7 +41,7 @@ private func temporary(_ test: (URL) throws -> Void) throws {
       let journal = try Journal(root, vault: keys, clock: { 1 })
       #expect(journal.ledger.retryAt == 0)
       keys.failAfter = true
-      #expect(throws: PaperError.storage) { try journal.update { $0.retryAt = 3 } }
+      try journal.update { $0.retryAt = 3 }
     }
     keys.failAfter = false
     let journal = try Journal(root, vault: keys, clock: { 1 })
@@ -55,9 +61,9 @@ private func temporary(_ test: (URL) throws -> Void) throws {
       try journal.update { $0.retryAt = 1 }
       keys.marker = old
     }
-    #expect(throws: PaperError.storage) { _ = try Journal(root, vault: keys, clock: { 1 }) }
+    #expect(throws: PaperError.mismatch) { _ = try Journal(root, vault: keys, clock: { 1 }) }
     keys.marker = nil
-    #expect(throws: PaperError.storage) { _ = try Journal(root, vault: keys, clock: { 1 }) }
+    #expect(throws: PaperError.mismatch) { _ = try Journal(root, vault: keys, clock: { 1 }) }
   }
 }
 
@@ -129,10 +135,11 @@ private func temporary(_ test: (URL) throws -> Void) throws {
     do {
       let delivery = try Delivery(directory: root, keys: keys, clock: { now })
       try delivery.send("fixture")
-      keys.failAfter = true
+      keys.interruptAfterBlock = true
       #expect(throws: PaperError.storage) { try delivery.revoke() }
     }
-    keys.failAfter = false
+    keys.interruptAfterBlock = false
+    keys.failBefore = false
     do {
       let delivery = try Delivery(directory: root, keys: keys, clock: { now + 60 })
       #expect(try delivery.state().link == .removing)
@@ -190,5 +197,61 @@ private func temporary(_ test: (URL) throws -> Void) throws {
     now += 60
     #expect(ids.count == 4)
     #expect(try client.state().landing == nil)
+  }
+}
+
+@Test func emptySetupRecovers() throws {
+  try temporary { root in
+    let keys = MemoryKeys()
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    try Data().write(to: root.appendingPathComponent("delivery.sqlite"))
+    _ = try Delivery(directory: root, keys: keys)
+  }
+}
+
+@Test func markerWriteReallySucceeded() throws {
+  try temporary { root in
+    let f = try Friends()
+    let keys = InterruptibleKeys()
+    do {
+      let journal = try Journal(root, vault: keys, clock: { f.a.now })
+      try journal.save(#require(f.a.keys.load(f.id)), for: f.id)
+    }
+    keys.failAfter = true
+    do {
+      let client = try Delivery(directory: root, keys: keys, clock: { f.a.now })
+      try client.send("fixture")
+    }
+    keys.failAfter = false
+    let journal = try Journal(root, vault: keys, clock: { f.a.now })
+    #expect(journal.ledger.letters.count == 1)
+  }
+}
+
+@Test func distinctLostStore() throws {
+  try temporary { root in
+    let keys = InterruptibleKeys()
+    _ = try Delivery(directory: root, keys: keys)
+    let prior = keys.marker
+    try temporary { other in
+      do {
+        _ = try Delivery(directory: other, keys: keys)
+        Issue.record("Missing snapshot accepted")
+      } catch let error as PaperError {
+        #expect(error == .mismatch)
+      }
+      #expect(keys.marker == prior)
+      keys.locked = true
+      #expect(throws: PaperError.storage) {
+        _ = try Journal(other, vault: keys, startOver: true, clock: { 1 })
+      }
+      #expect(keys.marker == prior)
+      keys.locked = false
+      do {
+        let restored = try Journal(other, vault: keys, startOver: true, clock: { 1 })
+        #expect(restored.ledger.friend == nil)
+      }
+      _ = try Delivery(directory: other, keys: keys)
+    }
   }
 }

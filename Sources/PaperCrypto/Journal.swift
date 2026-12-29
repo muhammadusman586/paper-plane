@@ -46,7 +46,11 @@ struct Ledger: Codable, Equatable {
 
   mutating func purge(_ now: UInt64) {
     if let quietUntil, quietUntil <= now { self.quietUntil = nil }
-    landings.removeAll { $0 + 60 <= now }
+    if retryAt > now && retryAt - now > 60 {
+      retryAt = 0
+      delay = 0
+    }
+    landings.removeAll { $0 > now || now - $0 >= 60 }
     letters.removeAll { $0.expiry + 120 <= now }
     for i in letters.indices where letters[i].deadline <= now {
       letters[i].frame = nil
@@ -71,7 +75,9 @@ final class Journal: KeyStorage, Inbox {
   private(set) var ledger = Ledger()
   private var ready = false
 
-  init(_ directory: URL, vault: KeyStorage, clock: @escaping () -> UInt64) throws {
+  init(_ directory: URL, vault: KeyStorage, startOver: Bool = false, clock: @escaping () -> UInt64)
+    throws
+  {
     self.clock = clock
     self.vault = vault
     var root = directory
@@ -81,7 +87,6 @@ final class Journal: KeyStorage, Inbox {
     values.isExcludedFromBackup = true
     try root.setResourceValues(values)
     let file = root.appendingPathComponent("delivery.sqlite")
-    let existed = FileManager.default.fileExists(atPath: file.path)
     let initial = try vault.load(slot)
     guard sqlite3_open(file.path, &db) == SQLITE_OK else { throw PaperError.storage }
     try execute("PRAGMA locking_mode=EXCLUSIVE")
@@ -91,11 +96,16 @@ final class Journal: KeyStorage, Inbox {
     try execute(
       "CREATE TABLE IF NOT EXISTS snapshots(slot INTEGER PRIMARY KEY, body BLOB NOT NULL)")
     try execute("COMMIT")
-    if !existed, initial == nil {
+    if initial == nil, try snapshot(0) == nil, try snapshot(1) == nil {
       ready = true
       try commit(ledger, pair: nil)
     }
-    try recover()
+    do {
+      try recover()
+    } catch PaperError.mismatch where startOver {
+      ready = true
+      try commit(Ledger(), pair: nil)
+    }
   }
 
   deinit { sqlite3_close(db) }
@@ -137,27 +147,27 @@ final class Journal: KeyStorage, Inbox {
   }
 
   func recover() throws {
-    guard let stored = try vault.load(slot) else { throw PaperError.storage }
-    let current = try PropertyListDecoder().decode(Marker.self, from: stored)
+    guard let stored = try vault.load(slot),
+      let current = try? PropertyListDecoder().decode(Marker.self, from: stored)
+    else { throw PaperError.mismatch }
     if ready, current.generation == marker?.generation, current.digest == marker?.digest,
       current.pair == marker?.pair
     {
       return
     }
     ready = false
-    if let pending = try snapshot(1) {
-      if pending.hash256 == current.digest {
-        try execute("UPDATE OR REPLACE snapshots SET slot=0 WHERE slot=1")
-      } else {
-        try execute("DELETE FROM snapshots WHERE slot=1")
-      }
+    let pending = try snapshot(1)
+    let replay = pending?.hash256 == current.digest
+    let data = try replay ? pending : snapshot(0)
+    guard let data, data.hash256 == current.digest,
+      let saved = try? PropertyListDecoder().decode(Ledger.self, from: data),
+      saved.generation == current.generation, (saved.friend == nil) == (current.pair == nil)
+    else { throw PaperError.mismatch }
+    if replay {
+      try execute("UPDATE OR REPLACE snapshots SET slot=0 WHERE slot=1")
+    } else if pending != nil {
+      try execute("DELETE FROM snapshots WHERE slot=1")
     }
-    guard let data = try snapshot(0), data.hash256 == current.digest else {
-      throw PaperError.storage
-    }
-    let saved = try PropertyListDecoder().decode(Ledger.self, from: data)
-    guard saved.generation == current.generation, (saved.friend == nil) == (current.pair == nil)
-    else { throw PaperError.storage }
     ledger = saved
     marker = current
     ready = true
@@ -175,7 +185,12 @@ final class Journal: KeyStorage, Inbox {
     let change = Marker(generation: next.generation, digest: data.hash256, pair: pair)
     ready = false
     try prepare(data)
-    try vault.save(PropertyListEncoder().encode(change), for: slot)
+    let encoded = try PropertyListEncoder().encode(change)
+    do {
+      try vault.save(encoded, for: slot)
+    } catch {
+      guard try vault.load(slot) == encoded else { throw error }
+    }
     try execute("UPDATE OR REPLACE snapshots SET slot=0 WHERE slot=1")
     ledger = next
     marker = change
