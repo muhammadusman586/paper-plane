@@ -1,0 +1,285 @@
+[
+  {
+    "file": "active.bin",
+    "length": 882,
+    "sha256": "d30ce0ab449adb046dd7450681d0d9525e09473c2acf3830d7fcab0c000ab3bb",
+    "type": 11
+  },
+  {
+    "file": "approval-a.bin",
+    "length": 118,
+    "sha256": "778b2fd1ef598f507395ac5162dc492a93b5b10f6a57cf3bdf07a285b801944a",
+    "signedLength": 54,
+    "signedSHA256": "e0120ff914b0d5e183251876d35d2190bcf9983f45e808837a0e67b2aabbd37b",
+    "signer": "A",
+    "type": 5
+  },
+  {
+    "file": "approval-b.bin",
+    "length": 118,
+    "sha256": "1b283d69049c4befed2f5b1f15f9f45e8a822d2533cf393d16bd82837fe45423",
+    "signedLength": 54,
+    "signedSHA256": "9390e399b2de85f83ef3c7a99e7ffb7859506d3d663fef81da6dc3c523931e88",
+    "signer": "B",
+    "type": 5
+  },
+  {
+    "file": "ask-acknowledge.bin",
+    "length": 23,
+    "sha256": "62453619416f97f2cb4054678713c37a8501cbc958c0e3a2d4810d631c7dcd6d",
+    "type": 7
+  },
+  {
+    "file": "ask-approve.bin",
+    "length": 23,
+    "sha256": "c853c20c0f30a3c31f58306681f0b3f361df39f23bf0c0899dfcd97c5bf4741f",
+    "type": 7
+  },
+  {
+    "file": "ask-cancel.bin",
+    "length": 23,
+    "sha256": "8da6c82f3e5a9c7359a57a8387bdafe063845d77d3712ca6eaed40e1b1f81820",
+    "type": 7
+  },
+  {
+    "file": "ask-claim.bin",
+    "length": 23,
+    "sha256": "26a19878d78f2c80232d0069e0be6d04bb5553f9421cbced9e16751a934619db",
+    "type": 7
+  },
+  {
+    "file": "ask-confirm.bin",
+    "length": 23,
+    "sha256": "2d60a3425add9e4fd9e5c00ac1635091090fdc6dee798004a7a162ffcaad51c3",
+    "type": 7
+  },
+  {
+    "file": "ask-enqueue.bin",
+    "length": 23,
+    "sha256": "288e181ac7132896a8b7abbc04cf1fbee8a6249e44d84660dfa9a579596c7702",
+    "type": 7
+  },
+  {
+    "file": "ask-fetch.bin",
+    "length": 23,
+    "sha256": "076e1149466b3051110a984185dcf7e8b0830a2edf29a2488f66e3474234f7c9",
+    "type": 7
+  },
+  {
+    "file": "ask-register.bin",
+    "length": 23,
+    "sha256": "0908ffb6d97e90125dc5002c8a31ebdc5f04d0ee6201218ce96f4f7317ab47c7",
+    "type": 7
+  },
+  {
+    "file": "ask-status.bin",
+    "length": 23,
+    "sha256": "daf6083f3973124c368a80aaff5675d02f5f3c74543ac240a24b6b5ca4156f45",
+    "type": 7
+  },
+  {
+    "file": "challenge-acknowledge.bin",
+    "length": 45,
+    "sha256": "c59fd6169d8b47119e956c613fff96933bf511deded1188dcc08048e2858ea4c",
+    "type": 8
+  },
+  {
+    "file": "challenge-approve.bin",
+    "length": 45,
+    "sha256": "344ccca0d89297ad43a4df1f2390fdfb25d23a898c0f087ca10d49e5e71d2ee4",
+    "type": 8
+  },
+  {
+    "file": "challenge-cancel.bin",
+    "length": 45,
+    "sha256": "a6b23b0f5882e610866aa58ee9b78dbc3318de2c6bae5659301c564aea704507",
+    "type": 8
+  },
+  {
+    "file": "challenge-claim.bin",
+    "length": 45,
+    "sha256": "2368ca2a414d52343d09e8ef92fb8d6efb6c918b20c29ec10aabaea850444eee",
+    "type": 8
+  },
+  {
+    "file": "challenge-confirm.bin",
+    "length": 45,
+    "sha256": "c74310b1553abfef083b4a4a70c9d3a0f39d3e228fa18c650c5e3424809cd083",
+    "type": 8
+  },
+  {
+    "file": "challenge-enqueue.bin",
+    "length": 45,
+    "sha256": "e22dda6910d5e05063a55880bc031dabb6824ec926d3c9616e298ca6d5ad57b5",
+    "type": 8
+  },
+  {
+    "file": "challenge-fetch.bin",
+    "length": 45,
+    "sha256": "83c6e3f8fa0dcf4a7d18c47d554504a34ca8e8703a9f7251aec70a1fca841d40",
+    "type": 8
+  },
+  {
+    "file": "challenge-register.bin",
+    "length": 45,
+    "sha256": "954c532710935f71800fb246fe3fc52d42755c2b5f88b48db164653c98ac0765",
+    "type": 8
+  },
+  {
+    "file": "challenge-status.bin",
+    "length": 45,
+    "sha256": "44d68f79b02536b194dae47842d7e2b0a1e0bd10897849f825dcf964454f24db",
+    "type": 8
+  },
+  {
+    "file": "claim.bin",
+    "length": 262,
+    "sha256": "b5deaed64d81fcf035dc7adc1639cc0148db1bc586381d76f4c182fcb717b539",
+    "type": 2
+  },
+  {
+    "file": "confirmation.bin",
+    "length": 262,
+    "sha256": "420661f833031fa3873c33513b8721a8a4574830af2f76df8a32e8dd022ad209",
+    "type": 3
+  },
+  {
+    "file": "empty.bin",
+    "length": 9,
+    "sha256": "6e49224118471d68a2b1da4f6dfb54b32fcd909fd329506f910e6ed4d9570101",
+    "type": 11
+  },
+  {
+    "file": "fetch.bin",
+    "length": 1201,
+    "sha256": "1424e1e0196c7e23869394504e3f878a062f432b770d9fcad1e2437204cfc779",
+    "type": 11
+  },
+  {
+    "file": "invalid-extra.bin",
+    "length": 263,
+    "sha256": "6866c980a51d05725daa46f604859cc989028261a5c8ac3d49ec6e3b5ac8eb61"
+  },
+  {
+    "file": "invalid-oversized.bin",
+    "length": 4097,
+    "sha256": "b587fa297299ce9c602e58292b51379402bf7b1074f6b18679c2fb871c917ca8"
+  },
+  {
+    "file": "invalid-role.bin",
+    "length": 262,
+    "sha256": "0e1b1dd79c7aa6db096f8572582120655c7bb6e3243e20ecb90bb9bbde35c593"
+  },
+  {
+    "file": "invalid-short.bin",
+    "length": 1191,
+    "sha256": "cfb2c16ad45aabca7b0867ebe0912360ab7a4c8090377ffcf0355971411ea3b6"
+  },
+  {
+    "file": "invalid-version.bin",
+    "length": 149,
+    "sha256": "eb197d6aaafb11d6b44f674205fa4a6caf0b768bbe782f98ab53311553fa370a"
+  },
+  {
+    "file": "invite.bin",
+    "length": 149,
+    "sha256": "35b6deceabe61aaefe7c6d1f631b2af16b9a0688475fab22afe9e40c12c8e5c2",
+    "type": 1
+  },
+  {
+    "file": "note.bin",
+    "length": 1192,
+    "sha256": "c43532c48d69e147e11a36525faabc809e29addeeddda6951208d8fd513f9cf3",
+    "type": 6
+  },
+  {
+    "file": "request-acknowledge.bin",
+    "length": 183,
+    "sha256": "bcdd393adc30b8b5f5008564587456dcdd3fdd037826afbc5e0801b40ab92702",
+    "signedLength": 119,
+    "signedSHA256": "66836c28d9b620fd4e7afd5183e50ff5bd06ca7f2f1d02c010e809184ace5ab2",
+    "signer": "B",
+    "type": 9
+  },
+  {
+    "file": "request-approve.bin",
+    "length": 252,
+    "sha256": "b7f89b362cd90016afc0098831dde8667f91dadb74c335b569a931d38e6aeedb",
+    "signedLength": 188,
+    "signedSHA256": "5f5bb7f8420b42e4f72af7ec9dea7e873c29672b00f4b75f37823c83f269a7dc",
+    "signer": "A",
+    "type": 9
+  },
+  {
+    "file": "request-cancel.bin",
+    "length": 134,
+    "sha256": "8ad8429527c997120c74d3d2f43a5f63ebc758c1e9a51aae7c5a15f81ccd56d4",
+    "signedLength": 70,
+    "signedSHA256": "efe77cb1dfe13eb7ccedc8be98bc73d6ed02b58160499231fdd133c796fb5a62",
+    "signer": "A",
+    "type": 9
+  },
+  {
+    "file": "request-claim.bin",
+    "length": 396,
+    "sha256": "1d269848447a7c9a540bc41df41488a628211779d781e619dbc77a780402c6fd",
+    "signedLength": 332,
+    "signedSHA256": "f8e4b298621205cf025a670e3df989160b4375a359b7b88b9ffe83f5e12a9987",
+    "signer": "B",
+    "type": 9
+  },
+  {
+    "file": "request-confirm.bin",
+    "length": 396,
+    "sha256": "4a0cce70a79b5b11f9b5243c221d2f6465b1952fd9162f2b6ec8689e6b6a7d10",
+    "signedLength": 332,
+    "signedSHA256": "0c0b10140b0cac9557d7873e5e2e6decf8ed8a448083672d53eae8d6b2ab8488",
+    "signer": "A",
+    "type": 9
+  },
+  {
+    "file": "request-enqueue.bin",
+    "length": 1326,
+    "sha256": "b460542380ec399114b7bb6477a06d5a55be0692c66661add1d029862c79ab94",
+    "signedLength": 1262,
+    "signedSHA256": "133eb7e5156777146937a367da926fbc18cd92be4b1b36be7ac6585ae51786a4",
+    "signer": "A",
+    "type": 9
+  },
+  {
+    "file": "request-fetch.bin",
+    "length": 134,
+    "sha256": "f72321b9f04f348ded421ebc6bc7f13306ac1a2d26c1e031eece60f364e329a0",
+    "signedLength": 70,
+    "signedSHA256": "3d8451e959d11f82715704bdd6eecbc07e2d68ae1c9e31f05592a45c433f1062",
+    "signer": "B",
+    "type": 9
+  },
+  {
+    "file": "request-register.bin",
+    "length": 246,
+    "sha256": "c4b773612ec206945e26a807d229bb973551ac449a4329022f20ad51e1b62f4b",
+    "signedLength": 182,
+    "signedSHA256": "433f93300e60d6e2d295e1fadecbda7e224f3559b35a0353b3ac4308076bdef0",
+    "signer": "A",
+    "type": 9
+  },
+  {
+    "file": "request-status.bin",
+    "length": 134,
+    "sha256": "415c569d3c68310c0524f20a777b1543c015d5a001941b36b2bd88cb8555a08f",
+    "signedLength": 70,
+    "signedSHA256": "0ae425ac41d93c74d8caac1ac0fb30927fedee701d7378adae74eea81161c5d0",
+    "signer": "B",
+    "type": 9
+  },
+  {
+    "file": "revocation.bin",
+    "length": 214,
+    "sha256": "3e955229792fd2265647e03234897eb34233e6f62aca05ffb7a507ed04698f9c",
+    "signedLength": 150,
+    "signedSHA256": "13dd544d1f30bab9fcc846adb582538d2c115267e3dce14336550dc4151bb0df",
+    "signer": "A",
+    "type": 10
+  }
+]
