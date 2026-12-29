@@ -142,15 +142,15 @@ private func temporary(_ test: (URL) throws -> Void) throws {
     keys.failBefore = false
     do {
       let delivery = try Delivery(directory: root, keys: keys, clock: { now + 60 })
-      #expect(try delivery.state().link == .removing)
+      #expect(try delivery.state().removalPending)
       #expect(throws: PaperError.invalidState) { try delivery.send("fixture") }
     }
     do {
       let journal = try Journal(root, vault: keys, clock: { now + 60 })
-      let pair = try PaperClient(keys: journal, inbox: journal, clock: { now }).load(f.id)
-      #expect(pair.identity == nil && pair.revocation != nil)
+      #expect(journal.ledger.friend == nil && journal.ledger.pending.count == 1)
+      #expect(throws: PaperError.invalidState) { _ = try journal.load(f.id) }
       #expect(journal.ledger.letters.isEmpty && journal.ledger.blocked.contains(f.id))
-      #expect(journal.ledger.revokeUntil == now + 604800)
+      #expect(journal.ledger.pending.first?.deadline == now + 604800)
     }
     let delivery = try Delivery(directory: root, keys: keys, clock: { now + 604800 })
     #expect(try delivery.state().link == .empty)

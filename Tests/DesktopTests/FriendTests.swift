@@ -267,7 +267,7 @@ import Testing
   sky.removeFriend()
   b.primary()
   await b.changing?.value
-  #expect(b.link == .removing && b.incoming == nil)
+  #expect(b.link == .empty && b.incoming == nil)
   b.apply(try await b.mailbox.sync())
   #expect(b.link == .empty && sky.note.string == "draft")
   a.apply(try await a.mailbox.sync())

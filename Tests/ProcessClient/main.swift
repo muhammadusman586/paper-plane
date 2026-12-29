@@ -53,7 +53,7 @@ do {
     case "week": time += 604800
     case "retry": time += 3
     case "removing":
-      guard try client.state().link == .removing else { throw PaperError.invalidState }
+      guard try client.state().removalPending else { throw PaperError.invalidState }
     case "refused":
       do {
         try client.send("fixture")
@@ -61,7 +61,10 @@ do {
       } catch PaperError.invalidState {}
     case "revoke": try client.revoke()
     case "blocked": guard try client.state().link == .blocked else { throw PaperError.invalidState }
-    case "removed": guard try client.state().link == .empty else { throw PaperError.invalidState }
+    case "removed":
+      guard try client.state().link == .empty, try !client.state().removalPending else {
+        throw PaperError.invalidState
+      }
     default:
       if command.hasPrefix("send") {
         try client.send("fixture-\(command.dropFirst(4))")

@@ -11,6 +11,11 @@ struct Letter: Codable, Equatable {
   var frame: Data?
   var stage: Stage
   var acknowledge: Bool
+  func ahead(of now: UInt64) -> Bool {
+    guard stage == .queued, let frame else { return false }
+    let created = frame.number(102)
+    return created > now && created - now > 120
+  }
   init(_ bytes: Data, sending: Bool, now: UInt64) {
     direction = bytes[21]
     id = bytes.part(86, 102)
@@ -36,6 +41,12 @@ struct Retry: Codable, Equatable {
   }
 }
 
+struct Removal: Codable, Equatable {
+  let bytes: Data
+  let deadline: UInt64
+  var retry: Retry?
+}
+
 struct Ledger: Codable, Equatable {
   var generation: UInt64 = 0
   var friend: Data?
@@ -43,6 +54,11 @@ struct Ledger: Codable, Equatable {
   var landings = [UInt64]()
   var blocked = [Data]()
   var revokeUntil: UInt64?
+  var removals: [Removal]?
+  var pending: [Removal] {
+    get { removals ?? [] }
+    set { removals = newValue.isEmpty ? nil : newValue }
+  }
   var quietUntil: UInt64?
   var suspended = false
   var retryAt: UInt64 = 0
@@ -68,7 +84,16 @@ struct Ledger: Codable, Equatable {
     ackRetry = nil
   }
 
+  mutating func detach(_ bytes: Data, until deadline: UInt64) {
+    pending.append(Removal(bytes: bytes, deadline: deadline))
+    friend = nil
+    revokeUntil = nil
+    suspended = false
+    syncRetry = nil
+  }
+
   mutating func purge(_ now: UInt64) {
+    pending.removeAll { $0.deadline <= now }
     if let quietUntil, quietUntil <= now { self.quietUntil = nil }
     if let at = sendRetry?.at, at > now && at - now > 60 { sendRetry = nil }
     if let at = ackRetry?.at, at > now && at - now > 60 { ackRetry = nil }
@@ -246,7 +271,15 @@ final class Journal: KeyStorage, Inbox {
     if pair.phase == .burned || pair.phase == .revoked {
       next.block(id, until: pair.revocation == nil ? clock() : clock() + 604800)
     }
-    try commit(next, pair: value)
+    if pair.phase == .revoked {
+      guard let bytes = pair.revocation, let deadline = next.revokeUntil else {
+        throw PaperError.storage
+      }
+      next.detach(bytes, until: deadline)
+      try commit(next, pair: nil)
+    } else {
+      try commit(next, pair: value)
+    }
   }
   func remove(_ id: Data) throws {
     try recover()

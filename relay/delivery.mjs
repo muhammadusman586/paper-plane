@@ -66,13 +66,13 @@ try {
   }
   const a = (...cmd) => run("a", ...cmd),
     b = (...cmd) => run("b", ...cmd);
-  async function pair() {
-    await a("invite", "sync");
-    await b("claim", "sync");
-    await a("sync", "compare");
-    await b("sync", "approve", "sync");
-    await a("approve", "sync", "active");
-    await b("sync", "active");
+  async function pair(left = a, right = b) {
+    await left("invite", "sync");
+    await right("claim", "sync");
+    await left("sync", "compare");
+    await right("sync", "approve", "sync");
+    await left("approve", "sync", "active");
+    await right("sync", "active");
   }
   await pair();
   console.log("PASS pairing across process restarts");
@@ -129,12 +129,30 @@ try {
   await b("send8", "sync", "send9", "sync");
   await a("sync", "held");
   offline = true;
-  await a("revoke", "sync", "removing", "waiting", "refused");
+  await a("revoke", "sync", "removing", "refused");
   offline = false;
   await a("removing", "resume", "empty", "retry", "sync", "removed", "refused");
   await b("send10", "sync", "blocked", "refused");
   console.log(
     "PASS offline removal, restart, automatic retry and refused send",
+  );
+  const c = (...cmd) => run("c", ...cmd),
+    d = (...cmd) => run("d", ...cmd),
+    e = (...cmd) => run("e", ...cmd);
+  await pair(c, d);
+  await c("send11", "sync", "sent");
+  await relay.close();
+  relay = await start(0, join(root, "empty"));
+  await c("revoke", "sync", "removing");
+  await relay.close();
+  relay = await start(0, db);
+  await pair(c, e);
+  await c("minute", "sync", "active");
+  await d("sync", "blocked", "minute", "sync", "blocked", "refused");
+  await c("send12", "sync", "sent");
+  await e("sync", "land", "read12", "empty");
+  console.log(
+    "PASS restored relay removes old friend across restarts and new pairing",
   );
 } finally {
   proxy.close();

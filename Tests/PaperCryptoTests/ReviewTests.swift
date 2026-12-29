@@ -60,18 +60,19 @@ private final class Exchange {
   #expect(throws: PaperError.expired) { _ = try f.a.client.sign(q, challenge: far) }
 }
 
-@Test func rejectedRemovalFinishesOnlyOnMatchingResult() throws {
+@Test func activeRemovalSurvivesFullExpiredAndRejected() throws {
   let e = try Exchange()
   try e.delivery.revoke()
   e.replies[.revoke] = [2, 3, 1]
   try e.delivery.sync()
-  #expect(try e.delivery.state().link == .removing)
+  #expect(try e.delivery.state().removalPending)
   e.now += 60
   try e.delivery.sync()
-  #expect(try e.delivery.state().link == .removing)
+  #expect(try e.delivery.state().removalPending)
   e.now += 60
   try e.delivery.sync()
   #expect(try e.delivery.state().link == .empty)
+  #expect(try e.delivery.state().removalPending)
   _ = try e.delivery.invite()
 }
 
@@ -234,7 +235,7 @@ private final class Exchange {
   try e.delivery.revoke()
   e.delivery.post = { _ in try .result(.fetch, status: 1) }
   try e.delivery.sync()
-  #expect(try e.delivery.state().link == .removing)
+  #expect(try e.delivery.state().removalPending)
 }
 
 @Test func correctedRetryRestoresFetching() throws {
@@ -258,4 +259,130 @@ private final class Exchange {
   e.now += 604800
   try e.delivery.sync()
   #expect(try !e.delivery.state().waiting)
+}
+
+@Test func silentRelayStopsAfterOneTimeout() throws {
+  guard let address = ProcessInfo.processInfo.environment["PAPER_TEST_SILENT"] else { return }
+  let e = try Exchange()
+  e.notes = [try e.note()]
+  e.replies[.acknowledge] = [2]
+  try e.delivery.sync()
+  e.now += 60
+  try e.delivery.send("fixture")
+  let relay = try Relay(address)
+  var posts = 0
+  e.delivery.post = { frame in
+    posts += 1
+    return try relay.post(frame)
+  }
+  let start = ContinuousClock.now
+  try e.delivery.sync()
+  #expect(start.duration(to: .now) < .seconds(5))
+  #expect(posts == 1)
+}
+
+@Test(arguments: [3600, 86400]) func clockAheadKeepsOrder(offset: UInt64) throws {
+  let e = try Exchange()
+  let base = e.now
+  e.now += offset
+  try e.delivery.send("fixture")
+  e.now = base
+  try e.delivery.send("fixture")
+  e.now += 1
+  try e.delivery.send("fixture")
+  var sent = [UInt64]()
+  let post = e.delivery.post
+  e.delivery.post = { frame in
+    if frame.kind == .request && frame.bytes[22] == RelayOperation.enqueue.rawValue {
+      sent.append(frame.bytes.number(172) - base)
+    }
+    return try post(frame)
+  }
+  try e.delivery.sync()
+  try e.delivery.sync()
+  #expect(sent == [0, 1])
+  #expect(try e.delivery.state().heldByClock == 1)
+  #expect(try !e.delivery.state().retrying)
+  e.now = base + offset - 120
+  try e.delivery.sync()
+  #expect(sent == [0, 1, offset])
+  #expect(try e.delivery.state().heldByClock == 0)
+}
+
+@Test func suspendedReadsAndRecovers() throws {
+  let e = try Exchange()
+  e.notes = [try e.note()]
+  try e.delivery.sync()
+  let id = try #require(e.delivery.state().landing)
+  e.replies = [.enqueue: [1], .fetch: [1, 1]]
+  try e.delivery.send("fixture")
+  try e.delivery.sync()
+  #expect(try e.delivery.state().link == .blocked)
+  #expect(try e.delivery.state().landing == id)
+  let count = e.calls.count
+  e.now += 59
+  try e.delivery.sync()
+  #expect(e.calls.count == count)
+  e.now += 1
+  try e.delivery.sync()
+  #expect(try e.delivery.state().link == .active)
+  #expect(Array(e.calls.dropFirst(count)) == [.fetch])
+  try e.delivery.sync()
+  #expect(try e.delivery.state().sent)
+}
+
+@Test func suspendedNotesRemainReadable() throws {
+  let e = try Exchange()
+  e.notes = [try e.note()]
+  try e.delivery.sync()
+  let id = try #require(e.delivery.state().landing)
+  try e.delivery.landed(id)
+  e.replies[.fetch] = [1, 1, 1, 1]
+  try e.delivery.sync()
+  _ = try e.delivery.read(id)
+  try e.delivery.dismiss(id)
+  e.now += 60
+  try e.delivery.sync()
+  #expect(try e.delivery.state().link == .blocked)
+  #expect(throws: PaperError.invalidState) { try e.delivery.send("fixture") }
+}
+
+@Test func rejectedActiveRemovalRetries() throws {
+  let e = try Exchange()
+  try e.delivery.revoke()
+  e.replies[.revoke] = [1, 1, 1]
+  try e.delivery.sync()
+  try e.delivery.sync()
+  #expect(e.calls == [.revoke])
+  e.now += 2
+  try e.delivery.sync()
+  #expect(e.calls == [.revoke, .revoke])
+  e.now += 604798
+  try e.delivery.sync()
+  #expect(e.calls.count == 2)
+}
+
+@Test func failureSkipsOldRemovalUntilNextSync() throws {
+  let e = try Exchange()
+  try e.delivery.revoke()
+  _ = try e.delivery.invite()
+  var calls = 0
+  e.delivery.post = { _ in
+    calls += 1
+    throw RelayFailure.offline
+  }
+  try e.delivery.sync()
+  #expect(calls == 1)
+  #expect(try e.delivery.state().removalPending)
+  try e.delivery.sync()
+  #expect(calls == 2)
+}
+
+@Test func rejectedSendStillFetches() throws {
+  let e = try Exchange()
+  try e.delivery.send("fixture")
+  e.notes = [try e.note()]
+  e.replies[.enqueue] = [1]
+  try e.delivery.sync()
+  #expect(try e.delivery.state().landing != nil)
 }
