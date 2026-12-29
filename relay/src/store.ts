@@ -24,9 +24,10 @@ type Route = {
 };
 const bytes = (value: ArrayBuffer | null, length = 0) =>
   value ? new Uint8Array(value) : new Uint8Array(length);
+const week = 604800;
 const cap = 63 * 1024 * 1024;
 const schema = [
-  "CREATE TABLE IF NOT EXISTS routes(f BLOB PRIMARY KEY, invite BLOB UNIQUE, a BLOB, b BLOB, reg BLOB, claim BLOB, confirmation BLOB, approvalA BLOB, approvalB BLOB, state INTEGER, deadline INTEGER)",
+  "CREATE TABLE IF NOT EXISTS routes(f BLOB PRIMARY KEY, invite BLOB UNIQUE, a BLOB, b BLOB, reg BLOB, claim BLOB, confirmation BLOB, approvalA BLOB, approvalB BLOB, state INTEGER, deadline INTEGER, retire INTEGER)",
   "CREATE TABLE IF NOT EXISTS challenges(token BLOB PRIMARY KEY, tuple BLOB, source TEXT, deadline INTEGER)",
   "CREATE TABLE IF NOT EXISTS invites(source TEXT, deadline INTEGER)",
   "CREATE TABLE IF NOT EXISTS sends(f BLOB, deadline INTEGER)",
@@ -45,7 +46,20 @@ export class Store {
   constructor(storage: DurableObjectStorage) {
     this.storage = storage;
     this.sql = storage.sql;
-    for (const statement of schema) this.sql.exec(statement);
+    storage.transactionSync(() => {
+      for (const statement of schema) this.sql.exec(statement);
+      const columns = this.sql.exec("SELECT * FROM routes LIMIT 0").columnNames;
+      if (!columns.includes("retire")) {
+        this.sql.exec("ALTER TABLE routes ADD COLUMN retire INTEGER");
+        this.sql.exec(
+          "UPDATE routes SET retire=? WHERE state=4",
+          Math.floor(Date.now() / 1000) + week,
+        );
+      }
+      this.sql.exec(
+        "CREATE INDEX IF NOT EXISTS route_retention ON routes(retire)",
+      );
+    });
   }
   private count(query: string, ...args: unknown[]) {
     return this.sql
@@ -67,9 +81,11 @@ export class Store {
     for (const table of ["challenges", "invites", "sends"])
       this.sql.exec("DELETE FROM " + table + " WHERE deadline<=?", now);
     this.sql.exec(
-      "UPDATE routes SET state=CASE WHEN state=3 THEN 3 ELSE 4 END,reg=NULL,claim=NULL,confirmation=NULL,approvalA=NULL,approvalB=NULL,deadline=NULL WHERE deadline<=?",
+      "UPDATE routes SET retire=CASE WHEN state<3 THEN deadline+? ELSE retire END,state=CASE WHEN state=3 THEN 3 ELSE 4 END,reg=NULL,claim=NULL,confirmation=NULL,approvalA=NULL,approvalB=NULL,deadline=NULL WHERE deadline<=?",
+      week,
       now,
     );
+    this.sql.exec("DELETE FROM routes WHERE retire<=?", now);
     this.sql.exec(
       "UPDATE notes SET frame=NULL,deadline=NULL WHERE deadline<=?",
       now,
@@ -81,6 +97,7 @@ export class Store {
     for (const [table, column] of [
       ["challenges", "deadline"],
       ["routes", "deadline"],
+      ["routes", "retire"],
       ["notes", "deadline"],
       ["notes", "forget"],
       ["sends", "deadline"],
@@ -175,7 +192,8 @@ export class Store {
           return reply(1);
         this.sql.exec("DELETE FROM notes WHERE f=?", f);
         this.sql.exec(
-          "UPDATE routes SET state=4,reg=NULL,claim=NULL,confirmation=NULL,approvalA=NULL,approvalB=NULL,deadline=NULL WHERE f=?",
+          "UPDATE routes SET state=4,retire=coalesce(retire,?),reg=NULL,claim=NULL,confirmation=NULL,approvalA=NULL,approvalB=NULL,deadline=NULL WHERE f=?",
+          now + week,
           f,
         );
         return reply();
@@ -251,7 +269,8 @@ export class Store {
     if (op === 9) {
       if (r.state === 3) return reply(1);
       this.sql.exec(
-        "UPDATE routes SET state=4,claim=NULL,confirmation=NULL,approvalA=NULL,approvalB=NULL WHERE f=?",
+        "UPDATE routes SET state=4,retire=coalesce(retire,?),claim=NULL,confirmation=NULL,approvalA=NULL,approvalB=NULL WHERE f=?",
+        now + week,
         f,
       );
       return reply();

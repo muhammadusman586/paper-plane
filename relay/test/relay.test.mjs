@@ -61,14 +61,19 @@ function pair(t = now, invite = random(16)) {
     );
   return { f, a, b, reg, claim, confirm, ask, request, approve, revoke, note };
 }
-function local(ctx) {
+function local(ctx, setup) {
   const db = new DatabaseSync(":memory:");
   ctx.after(() => db.close());
   const storage = {
     sql: {
       exec(q, ...args) {
-        const rows = db.prepare(q).all(...args);
-        return { one: () => rows[0], next: () => ({ value: rows[0] }) };
+        const stmt = db.prepare(q);
+        const rows = stmt.all(...args);
+        return {
+          columnNames: stmt.columns().map((c) => c.name),
+          one: () => rows[0],
+          next: () => ({ value: rows[0] }),
+        };
       },
     },
     transactionSync(fn) {
@@ -83,6 +88,7 @@ function local(ctx) {
       }
     },
   };
+  setup?.(db);
   const store = new Store(storage);
   const run = (d, t = now, source = "local") => store.handle(d, source, t);
   const send = (p, op, role = 0, body = u(), t = now, source = "local") => {
@@ -102,7 +108,7 @@ function local(ctx) {
     ok(4, 0, p.approve(0));
     ok(4, 1, p.approve(1));
   }
-  return { p, db, store, run, send, call, ok, activate };
+  return { p, db, store, storage, run, send, call, ok, activate };
 }
 test("nonce tuple, forged signature, replay and expiry", (ctx) => {
   const { run, p, ok } = local(ctx);
@@ -368,4 +374,89 @@ test("cleanup can use the reserve when new writes are full", (ctx) => {
   assert.equal(run(p.ask(6))[6], 2);
   ok(8, 1, join(u(0), note.slice(86, 102), hash(note)));
   assert.equal(db.prepare("SELECT count(frame) n FROM notes").get().n, 0);
+});
+
+const week = 604800;
+function routeCount(db) {
+  return db.prepare("SELECT count(*) n FROM routes").get().n;
+}
+for (const role of [0, 1]) {
+  test(`role ${role} revokes an unconfirmed claim and frees the pending slot`, (ctx) => {
+    const { p, run, ok, db, store, call } = local(ctx);
+    ok(1, 0, p.reg);
+    ok(2, 1, p.claim);
+    const revoke = [p.a, p.b][role].sign(
+      join(prefix(10), p.f, u(role), p.a.key, p.b.key),
+    );
+    assert.equal(run(revoke, now + 1)[6], 0);
+    assert.equal(
+      db
+        .prepare(
+          "SELECT count(*) n FROM routes WHERE state<3 OR claim IS NOT NULL",
+        )
+        .get().n,
+      0,
+    );
+    assert.equal(call(3, 0, p.confirm, now + 2)[6], 3);
+    assert.equal(run(revoke, now + week)[6], 0);
+    assert.equal(routeCount(db), 1);
+    store.sweep(now + 1 + week);
+    assert.equal(routeCount(db), 0);
+    assert.equal(call(1, 0, p.reg, now + 1 + week)[6], 3);
+  });
+}
+test("cancellation starts a single seven-day deadline before invite expiry", (ctx) => {
+  const { p, ok, db, store, run } = local(ctx);
+  ok(1, 0, p.reg);
+  ok(2, 1, p.claim);
+  ok(9, 0, u(), now + 4);
+  ok(9, 1, u(), now + 6);
+  assert.equal(run(p.revoke(), now + 10)[6], 0);
+  store.sweep(now + week + 3);
+  assert.equal(routeCount(db), 1);
+  assert.equal(store.next(), now + week + 4);
+  store.sweep(now + week + 4);
+  assert.equal(routeCount(db), 0);
+});
+test("unfinished expiry uses the original deadline even after a late sweep", (ctx) => {
+  const { p, ok, db, store, call } = local(ctx);
+  ok(1, 0, p.reg);
+  ok(2, 1, p.claim);
+  store.sweep(now + week + 599);
+  assert.equal(routeCount(db), 1);
+  store.sweep(now + week + 600);
+  assert.equal(routeCount(db), 0);
+  assert.equal(call(1, 0, p.reg, now + week + 600)[6], 3);
+});
+test("active routes survive until seven days after their first revocation", (ctx) => {
+  const { p, activate, ok, db, store, run } = local(ctx);
+  activate();
+  const later = now + 2 * week;
+  store.sweep(later);
+  ok(6, 0, p.note(0, later), later);
+  assert.equal(run(p.revoke(), later)[6], 0);
+  assert.equal(run(p.revoke(), later + week - 1)[6], 0);
+  assert.equal(routeCount(db), 1);
+  store.sweep(later + week);
+  assert.equal(routeCount(db), 0);
+});
+test("legacy tombstones get one deadline across restarts", (ctx) => {
+  const before = Math.floor(Date.now() / 1000);
+  const { db, storage, store } = local(ctx, (db) => {
+    db.exec(
+      "CREATE TABLE routes(f BLOB PRIMARY KEY, invite BLOB UNIQUE, a BLOB, b BLOB, reg BLOB, claim BLOB, confirmation BLOB, approvalA BLOB, approvalB BLOB, state INTEGER, deadline INTEGER)",
+    );
+    db.exec(
+      "INSERT INTO routes(f,state) VALUES(randomblob(16),4),(randomblob(16),3)",
+    );
+  });
+  const due = store.next();
+  assert.ok(
+    due >= before + week && due <= Math.floor(Date.now() / 1000) + week,
+  );
+  const reopened = new Store(storage);
+  assert.equal(reopened.next(), due);
+  reopened.sweep(due);
+  assert.equal(routeCount(db), 1);
+  assert.equal(db.prepare("SELECT state FROM routes").get().state, 3);
 });

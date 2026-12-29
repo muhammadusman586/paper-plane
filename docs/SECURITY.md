@@ -45,6 +45,8 @@ Use the data protection Keychain, app-only, unsynchronized, [when unlocked on th
 3. Erase keys idempotently, persist completion and retry the saved revocation when online until confirmed or seven days elapse from blocking. Then delete retry bytes. Keep the local block. Without confirmation remote purge is unverified.
 4. Resume incomplete phases before ordinary work after restart. Relay revocation atomically disables both directions and purges queued data. Re-pair only with fresh IDs and keys.
 
+Keep active routes. Delete a route seven days after its first burn, unfinished invite expiry or revocation. Count unfinished expiry from the original invite deadline even if cleanup runs late. Repeating cancellation or revocation never extends retention. Reject expired invites even after the route is gone.
+
 ## Flood limits
 
 Cap total logical storage at 64 MiB per relay and per Mac, including metadata. Reserve 1 MiB for cleanup and blocks. Allow 5 invites per source per hour, 32 pending slots globally, 1 claim per invite, 4 open challenges per source and 128 globally. Limit sends to 30 per route per minute and 100 queued per direction. Limit landings to 3 per friend per rolling minute. Keep excess received notes queued until eligible or expired.
