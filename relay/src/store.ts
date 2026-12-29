@@ -52,7 +52,7 @@ export class Store {
       .exec<{ n: number }>("SELECT count(*) AS n FROM " + query, ...args)
       .one().n;
   }
-  private room(extra: number) {
+  private room(extra: number, cleanup = false) {
     const reserved =
       65536 +
       1536 * this.count("routes") +
@@ -61,7 +61,7 @@ export class Store {
       128 * this.count("sends") +
       512 * this.count("notes") +
       1200 * this.count("notes WHERE frame IS NOT NULL");
-    return reserved + extra <= cap;
+    return reserved + extra <= cap + (cleanup ? 1024 * 1024 : 0);
   }
   sweep(now: number) {
     for (const table of ["challenges", "invites", "sends"])
@@ -99,9 +99,8 @@ export class Store {
     return this.sql.exec<Route>("SELECT * FROM routes WHERE f=?", f).next()
       .value;
   }
-  private limited(op: number, source: string, route?: Route) {
+  private registrationLimited(source: string, route?: Route) {
     return (
-      op === 1 &&
       !route &&
       (this.count("invites WHERE source=?", source) >= 5 ||
         this.count("routes WHERE state<3") >= 32)
@@ -129,10 +128,11 @@ export class Store {
     if (type === 7)
       return this.storage.transactionSync(() => {
         if (
-          this.limited(op, source, route) ||
+          (op === 1 && this.registrationLimited(source, route)) ||
+          (op === 6 && this.count("sends WHERE f=?", f) >= 30) ||
           this.count("challenges") >= 128 ||
           this.count("challenges WHERE source=?", source) >= 4 ||
-          !this.room(256)
+          !this.room(256, op === 8 || op === 9)
         )
           return reply(2);
         const token = challenge(now);
@@ -201,7 +201,8 @@ export class Store {
       return reply(
         current.state !== 4 && same(bytes(current.reg), body) ? 0 : 1,
       );
-    if (this.limited(1, source, current) || !this.room(1664)) return reply(2);
+    if (this.registrationLimited(source, current) || !this.room(1664))
+      return reply(2);
     if (this.count("routes WHERE invite=?", body.slice(0, 16))) return reply(1);
     this.sql.exec(
       "INSERT INTO routes(f,invite,a,reg,state,deadline) VALUES(?,?,?,?,0,?)",

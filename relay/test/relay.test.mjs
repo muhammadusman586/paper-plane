@@ -334,3 +334,38 @@ test("loopback Worker serializes competing claims and preserves delivery across 
   assert.equal((await post(p.revoke(b)))[6], 0);
   assert.equal((await send(7))[6], 1);
 });
+test("storage failure rolls back consumption and queue writes together", (ctx) => {
+  const { run, p, activate, db } = local(ctx);
+  activate();
+  const upload = p.request(run(p.ask(6)), 6, 0, p.note());
+  db.exec(
+    "CREATE TRIGGER fail BEFORE INSERT ON sends BEGIN SELECT RAISE(ABORT,'write failed'); END",
+  );
+  assert.throws(() => run(upload), /write failed/);
+  assert.equal(db.prepare("SELECT count(*) n FROM notes").get().n, 0);
+  db.exec("DROP TRIGGER fail");
+  assert.equal(run(upload)[6], 0);
+  assert.equal(run(upload)[6], 1);
+});
+test("a signed rejection spends its challenge", (ctx) => {
+  const { run, p, ok } = local(ctx);
+  ok(1, 0, p.reg);
+  const token = run(p.ask(2, 1));
+  const claim = p.claim.slice();
+  claim[5] ^= 1;
+  assert.equal(run(p.request(token, 2, 1, claim))[6], 1);
+  assert.equal(run(p.request(token, 2, 1, p.claim))[6], 1);
+  ok(2, 1, p.claim);
+});
+test("cleanup can use the reserve when new writes are full", (ctx) => {
+  const { p, activate, ok, db, run } = local(ctx);
+  activate();
+  const note = p.note();
+  ok(6, 0, note);
+  db.exec(
+    "WITH RECURSIVE rows(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM rows WHERE i<43000) INSERT INTO routes(f,state) SELECT randomblob(16),4 FROM rows",
+  );
+  assert.equal(run(p.ask(6))[6], 2);
+  ok(8, 1, join(u(0), note.slice(86, 102), hash(note)));
+  assert.equal(db.prepare("SELECT count(frame) n FROM notes").get().n, 0);
+});
