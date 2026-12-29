@@ -91,7 +91,7 @@ public final class PaperClient {
   func burn(_ p: Pair) throws {
     var ended = p
     if p.remote != nil {
-      ended.revocation = try revocation(p).bytes
+      ended.revocation = try Self.revocation(p).bytes
     }
     ended.phase = .burned
     ended.erasePending()
@@ -240,14 +240,14 @@ public final class PaperClient {
     return try Frame(data)
   }
 
-  func revocation(_ p: Pair) throws -> Frame {
+  static func revocation(_ p: Pair) throws -> Frame {
     try p.local.signed(Kind.revocation.prefix + p.id + Data([p.role]) + p.a + p.b)
   }
 
   public func revoke(_ id: Data) throws -> Frame {
     var p = try load(id)
     guard p.phase == .active else { throw PaperError.invalidState }
-    let frame = try revocation(p)
+    let frame = try Self.revocation(p)
     p.phase = .revoked
     p.identity = nil
     p.revocation = frame.bytes

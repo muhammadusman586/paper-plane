@@ -10,6 +10,7 @@ public struct DeliveryState: Sendable {
   }
   public let link: Link
   public let quietUntil: UInt64?
+  public let askFriendToRemove: Bool
   public let removalPending: Bool
   public let waiting: Bool
   public let retrying: Bool
@@ -133,7 +134,8 @@ public final class Delivery {
       $0.stage == .shown || ($0.stage == .received && state.landings.count < 3)
     }
     return DeliveryState(
-      link: link, quietUntil: state.quietUntil, removalPending: !state.pending.isEmpty,
+      link: link, quietUntil: state.quietUntil, askFriendToRemove: state.askFriendToRemove == true,
+      removalPending: !state.pending.isEmpty,
       waiting: state.delay > 0 || state.ackRetry != nil
         || state.letters.contains { $0.stage == .queued },
       retrying: state.delay > 0 || state.sendRetry != nil || state.ackRetry != nil,

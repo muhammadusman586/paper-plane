@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 import Testing
 
 @testable import PaperCrypto
@@ -253,5 +254,85 @@ private func temporary(_ test: (URL) throws -> Void) throws {
       }
       _ = try Delivery(directory: other, keys: keys)
     }
+  }
+}
+
+@Test func interruptedFirstLaunch() throws {
+  try temporary { root in
+    let keys = InterruptibleKeys()
+    keys.failBefore = true
+    #expect(throws: PaperError.storage) { _ = try Delivery(directory: root, keys: keys) }
+    keys.failBefore = false
+    let client = try Delivery(directory: root, keys: keys)
+    _ = try client.invite()
+  }
+}
+
+@Test(arguments: [false, true]) func damagedFileRecovery(truncate: Bool) throws {
+  try temporary { root in
+    let keys = MemoryKeys()
+    _ = try Delivery(directory: root, keys: keys)
+    let file = root.appendingPathComponent("delivery.sqlite")
+    let data = try Data(contentsOf: file)
+    let broken = truncate ? Data(data.prefix(data.count / 2)) : Data(repeating: 7, count: 8192)
+    try broken.write(to: file)
+    #expect(throws: PaperError.mismatch) { _ = try Delivery(directory: root, keys: keys) }
+    let preserved = try Data(contentsOf: file) == broken
+    #expect(preserved)
+    do {
+      let restored = try Delivery(directory: root, keys: keys, startOver: true)
+      _ = try restored.invite()
+    }
+    _ = try Delivery(directory: root, keys: keys)
+  }
+}
+
+@Test func resetRevokesReadableIdentity() throws {
+  try temporary { root in
+    let f = try Friends()
+    let keys = MemoryKeys()
+    do {
+      let journal = try Journal(root, vault: keys, clock: { f.a.now })
+      try journal.save(#require(f.a.keys.load(f.id)), for: f.id)
+    }
+    try temporary { other in
+      do {
+        let first = try Delivery(directory: other, keys: keys, startOver: true, clock: { f.a.now })
+        first.post = { _ in try .result(.revoke, status: 1) }
+        try first.sync()
+        #expect(try first.state().removalPending)
+      }
+      let reset = try Delivery(directory: other, keys: keys, clock: { f.a.now + 5 })
+      var revoked = false
+      reset.post = { frame in
+        try frame.verifyRevocation(
+          friend: f.id, a: f.invite.bytes.part(53, 117), b: f.claim.bytes.part(117, 181))
+        revoked = true
+        return try .result(.revoke, status: 0)
+      }
+      try reset.sync()
+      #expect(revoked)
+    }
+  }
+}
+
+@Test func onlyCorruptionOffersReset() {
+  for code in [SQLITE_CORRUPT, SQLITE_NOTADB, SQLITE_CORRUPT | 256] {
+    #expect(Journal.sqliteError(code) == .mismatch)
+  }
+  for code in [SQLITE_BUSY, SQLITE_LOCKED, SQLITE_FULL, SQLITE_IOERR, SQLITE_IOERR | 256] {
+    #expect(Journal.sqliteError(code) == .storage)
+  }
+}
+
+@Test func busyDatabaseCannotReset() throws {
+  try temporary { root in
+    let keys = MemoryKeys()
+    let open = try Delivery(directory: root, keys: keys)
+    _ = try open.invite()
+    #expect(throws: PaperError.storage) {
+      _ = try Delivery(directory: root, keys: keys, startOver: true)
+    }
+    guard case .invited = try open.state().link else { throw PaperError.invalidState }
   }
 }
