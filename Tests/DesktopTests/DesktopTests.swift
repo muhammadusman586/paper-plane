@@ -7,7 +7,8 @@ import Testing
 private final class HiddenDesktop: Desktop {
   var reduce = false
   override var reduced: Bool { reduce }
-  override func showEditor() {}
+  var editorRequests = 0
+  override func showEditor() { editorRequests += 1 }
   override func showPanel() {}
 
   func mouse(_ type: NSEvent.EventType, _ x: Double, _ time: Double) -> NSEvent {
@@ -90,4 +91,21 @@ private final class HiddenDesktop: Desktop {
   let interrupted = try #require(d.clock)
   d.recover()
   #expect(!interrupted.isValid && d.clock == nil)
+}
+
+@MainActor @Test func closingKeepsDraftForMenuRecovery() throws {
+  let app = NSApplication.shared
+  let d = HiddenDesktop()
+  d.configure()
+  d.note.stringValue = "unsent"
+  d.editor.close()
+  #expect(!d.applicationShouldTerminateAfterLastWindowClosed(app))
+  #expect(!d.editor.isReleasedWhenClosed)
+  let commands = try #require(app.mainMenu?.items.first?.submenu?.copy() as? NSMenu)
+  let bringBack = try #require(commands.item(withTitle: "Bring Back Note"))
+  commands.performActionForItem(at: commands.index(of: bringBack))
+  #expect(d.editorRequests == 1)
+  #expect(d.note.stringValue == "unsent" && d.note.isEditable)
+  #expect(
+    commands.item(withTitle: "Quit Paper Plane")?.action == #selector(NSApplication.terminate(_:)))
 }

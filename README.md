@@ -12,4 +12,4 @@ Write up to 120 characters. Click Fold, grab the paper and flick right. A gentle
 
 With Paper Plane active, use ⌘Return for each step, ⌘B to bring the note back and ⌘Q to quit. The menu bar plane also offers these commands. Reduce Motion skips travel and folding.
 
-This is a local prototype with temporary artwork. It keeps one note in memory. Quitting loses it. There is no network or delivery to another Mac.
+This is a local prototype with temporary artwork. It keeps one note in memory. Closing the window keeps it for Bring Back Note. Quitting loses it. There is no network or delivery to another Mac.
