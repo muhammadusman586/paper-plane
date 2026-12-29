@@ -2,7 +2,7 @@ import Foundation
 import SQLite3
 
 struct Letter: Codable, Equatable {
-  enum Stage: String, Codable { case queued, sent, received, shown, opened, expired }
+  enum Stage: String, Codable { case queued, sent, received, shown, opened, expired, discarded }
   let direction: UInt8
   let id: Data
   let digest: Data
@@ -23,6 +23,19 @@ struct Letter: Codable, Equatable {
   }
 }
 
+struct Retry: Codable, Equatable {
+  var at: UInt64
+  var delay: UInt64
+  init(at: UInt64, delay: UInt64) {
+    self.at = at
+    self.delay = delay
+  }
+  init(_ previous: Retry?, full: Bool, now: UInt64) {
+    delay = full ? 60 : min(60, max(2, (previous?.delay ?? 0) * 2))
+    at = now + delay
+  }
+}
+
 struct Ledger: Codable, Equatable {
   var generation: UInt64 = 0
   var friend: Data?
@@ -34,6 +47,15 @@ struct Ledger: Codable, Equatable {
   var suspended = false
   var retryAt: UInt64 = 0
   var delay: UInt64 = 0
+  var syncRetry: Retry? {
+    get { retryAt == 0 ? nil : Retry(at: retryAt, delay: delay) }
+    set {
+      retryAt = newValue?.at ?? 0
+      delay = newValue?.delay ?? 0
+    }
+  }
+  var sendRetry: Retry?
+  var ackRetry: Retry?
 
   mutating func block(_ id: Data, until deadline: UInt64) {
     if !blocked.contains(id) { blocked.append(id) }
@@ -42,10 +64,14 @@ struct Ledger: Codable, Equatable {
     if revokeUntil == nil { revokeUntil = deadline }
     retryAt = 0
     delay = 0
+    sendRetry = nil
+    ackRetry = nil
   }
 
   mutating func purge(_ now: UInt64) {
     if let quietUntil, quietUntil <= now { self.quietUntil = nil }
+    if let at = sendRetry?.at, at > now && at - now > 60 { sendRetry = nil }
+    if let at = ackRetry?.at, at > now && at - now > 60 { ackRetry = nil }
     if retryAt > now && retryAt - now > 60 {
       retryAt = 0
       delay = 0
@@ -57,6 +83,8 @@ struct Ledger: Codable, Equatable {
       letters[i].stage = .expired
       letters[i].acknowledge = false
     }
+    if ackRetry != nil && !letters.contains(where: { $0.acknowledge }) { ackRetry = nil }
+    if sendRetry != nil && !letters.contains(where: { $0.stage == .queued }) { sendRetry = nil }
   }
 }
 
@@ -239,6 +267,13 @@ final class Journal: KeyStorage, Inbox {
       .deadline
   }
   func insert(friend: Data, direction: UInt8, id: Data, frame: Data, expires: UInt64) throws {
+    try record(
+      friend: friend, direction: direction, id: id, frame: frame, expires: expires, discard: false)
+  }
+
+  func record(friend: Data, direction: UInt8, id: Data, frame: Data, expires: UInt64, discard: Bool)
+    throws
+  {
     try update { state in
       guard state.friend == friend, !state.blocked.contains(friend), clock() < expires else {
         throw PaperError.invalidState
@@ -249,7 +284,12 @@ final class Journal: KeyStorage, Inbox {
         }
         state.letters[i].acknowledge = true
       } else {
-        state.letters.append(Letter(frame, sending: false, now: clock()))
+        var letter = Letter(frame, sending: false, now: clock())
+        if discard {
+          letter.frame = nil
+          letter.stage = .discarded
+        }
+        state.letters.append(letter)
       }
     }
   }

@@ -18,7 +18,10 @@ final class Relay: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     let config = URLSessionConfiguration.ephemeral
     config.connectionProxyDictionary = [:]
     config.urlCache = nil
-    config.timeoutIntervalForResource = 4
+    let cancelling =
+      (frame.kind == .challengeRequest || frame.kind == .request)
+      && frame.bytes[22] == RelayOperation.cancel.rawValue
+    config.timeoutIntervalForResource = cancelling ? 0.3 : 4
     let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
     defer { session.finishTasksAndInvalidate() }
     bytes = Data()

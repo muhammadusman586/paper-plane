@@ -24,6 +24,11 @@ extension PaperClient {
   }
 
   func decrypt(_ note: Frame, from id: Data) throws -> String {
+    guard let text = try authenticatedText(note, from: id) else { throw PaperError.malformed }
+    return text
+  }
+
+  func authenticatedText(_ note: Frame, from id: Data) throws -> String? {
     guard note.kind == .note else { throw PaperError.malformed }
     try note.current(clock())
     let d = note.bytes
@@ -32,12 +37,12 @@ extension PaperClient {
       d.part(22, 54) == remote.hash256, try d.part(54, 86) == p.local.keys.hash256
     else { throw PaperError.authentication }
     let body = try p.local.open(note, peer: remote)
+    guard try load(id).phase == .active else { throw PaperError.invalidState }
+    try note.current(clock())
     let length = Int(body.number(0, 2))
     guard (1...1024).contains(length), body.dropFirst(length + 2).allSatisfy({ $0 == 0 }),
       let text = String(data: body.part(2, 2 + length), encoding: .utf8), text.count <= 120
-    else { throw PaperError.malformed }
-    guard try load(id).phase == .active else { throw PaperError.invalidState }
-    try note.current(clock())
+    else { return nil }
     return text
   }
 }
