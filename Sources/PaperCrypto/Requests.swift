@@ -1,0 +1,106 @@
+import Foundation
+
+extension Frame {
+  public var friendshipID: Data? {
+    switch kind {
+    case .invite, .claim, .confirmation: return bytes.part(21, 37)
+    case .challenge, .result: return nil
+    default: return bytes.part(5, 21)
+    }
+  }
+
+  public static func result(_ op: Operation, status: UInt8, body: Data = Data()) throws -> Frame {
+    try requireWire(body.count <= 4087)
+    return try Frame(
+      Kind.result.prefix + Data([op.rawValue, status]) + integer(UInt16(body.count)) + body)
+  }
+
+  public static func challenge(now: UInt64) throws -> Frame {
+    try requireWire(now <= UInt64.max - 60)
+    return try Frame(Kind.challenge.prefix + randomBytes() + integer(now + 60))
+  }
+
+  public func verifyRequest(_ request: Frame, challenge: Frame, keys: Data, now: UInt64) throws {
+    guard kind == .challengeRequest, challenge.kind == .challenge, request.kind == .request,
+      bytes.part(5, 23) == request.bytes.part(5, 23), challenge.bytes == request.bytes.part(23, 68),
+      let op = Operation(rawValue: bytes[22])
+    else { throw PaperError.authentication }
+    try challenge.current(now)
+    let body = request.bytes.part(70, request.bytes.count - 64)
+    switch op {
+    case .register:
+      guard body.suffix(64) == keys else { throw PaperError.authentication }
+      let start = body.number(32)
+      guard body.number(40) > now, start <= now || start - now <= 120 else {
+        throw PaperError.expired
+      }
+    case .claim, .confirm:
+      let offset = op == .claim ? 117 : 53
+      guard body.part(offset, offset + 64) == keys else { throw PaperError.authentication }
+      try Frame(body).current(now)
+    case .enqueue:
+      guard body.part(22, 54) == keys.hash256 else { throw PaperError.authentication }
+      try Frame(body).current(now)
+    case .approve: try Frame(body).verifySignature(keys: keys)
+    default: break
+    }
+    try request.verifySignature(keys: keys)
+  }
+
+  public func verifyRevocation(friend: Data, a: Data, b: Data) throws {
+    guard kind == .revocation, friend == friendshipID, a == bytes.part(22, 86),
+      b == bytes.part(86, 150)
+    else { throw PaperError.authentication }
+    try verifySignature(keys: bytes[21] == 0 ? a : b)
+  }
+}
+
+extension PaperCrypto {
+  public func challengeRequest(_ op: Operation, for id: Data) throws -> Frame {
+    let p = try load(id)
+    guard p.identity != nil else { throw PaperError.invalidState }
+    return try Frame(Kind.challengeRequest.prefix + id + Data([p.role, op.rawValue]))
+  }
+
+  public func sign(_ request: Frame, challenge: Frame, note: Frame? = nil) throws -> Frame {
+    guard request.kind == .challengeRequest, challenge.kind == .challenge,
+      let id = request.friendshipID,
+      let op = Operation(rawValue: request.bytes[22])
+    else { throw PaperError.malformed }
+    try challenge.current(clock())
+    let p = try load(id)
+    guard p.role == request.bytes[21], p.identity != nil else { throw PaperError.invalidState }
+    let body: Data
+    switch op {
+    case .register where p.phase == .invited: body = p.registration
+    case .claim: body = try resume(id, kind: .claim).bytes
+    case .confirm: body = try resume(id, kind: .confirmation).bytes
+    case .approve: body = try resume(id, kind: .approval).bytes
+    case .status: body = Data()
+    case .cancel where p.phase != .active: body = Data()
+    case .fetch where p.phase == .active: body = Data()
+    case .enqueue, .acknowledge:
+      guard p.phase == .active, let note, note.kind == .note, note.friendshipID == id,
+        let remote = p.remote
+      else { throw PaperError.invalidState }
+      let d = note.bytes
+      try note.current(clock())
+      let local = try p.local.keys
+      let sending = op == .enqueue
+      guard sending == (d[21] == p.role), d.part(22, 54) == (sending ? local : remote).hash256,
+        d.part(54, 86) == (sending ? remote : local).hash256
+      else { throw PaperError.authentication }
+      if sending {
+        body = d
+      } else {
+        guard try inbox.contains(friend: id, direction: d[21], id: d.part(86, 102), frame: d) else {
+          throw PaperError.invalidState
+        }
+        body = Data([d[21]]) + d.part(86, 102) + d.hash256
+      }
+    default: throw PaperError.invalidState
+    }
+    let header = Kind.request.prefix + request.bytes.part(5, 23) + challenge.bytes
+    return try p.local.signed(header + integer(UInt16(body.count)) + body)
+  }
+}

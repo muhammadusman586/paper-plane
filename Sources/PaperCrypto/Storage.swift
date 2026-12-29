@@ -55,10 +55,14 @@ public final class KeychainKeys: KeyStorage {
 }
 
 public protocol Inbox: AnyObject {
+  func contains(friend: Data, direction: UInt8, id: Data, frame: Data) throws -> Bool
   func insert(friend: Data, direction: UInt8, id: Data, frame: Data, expires: UInt64) throws
 }
 
 public final class MemoryInbox: Inbox {
+  public func contains(friend: Data, direction: UInt8, id: Data, frame: Data) -> Bool {
+    entries[friend + Data([direction]) + id]?.0 == frame
+  }
   private var entries = [Data: (Data, UInt64)]()
   public init() {}
   public func insert(friend: Data, direction: UInt8, id: Data, frame: Data, expires: UInt64) throws

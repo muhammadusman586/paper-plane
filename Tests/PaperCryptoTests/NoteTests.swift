@@ -1,0 +1,79 @@
+import Foundation
+import Testing
+
+@testable import PaperCrypto
+
+@Test func notesAreBoundAndDeduplicated() throws {
+  let f = try Friends()
+  let other = try Friends()
+  let first = try f.a.client.seal("A", for: f.id)
+  let second = try f.a.client.seal("B", for: f.id)
+  #expect(first.bytes.count == 1192)
+  for index in [5, 21, 22, 54, 86, 118, 150, 1191] {
+    #expect(throws: (any Error).self) { try f.b.client.receive(changed(first, index), from: f.id) }
+  }
+  #expect(throws: PaperError.authentication) { try other.b.client.receive(first, from: other.id) }
+  #expect(throws: PaperError.authentication) { try f.a.client.receive(first, from: f.id) }
+  #expect(try f.b.client.receive(second, from: f.id) == "B")
+  #expect(try f.b.client.receive(first, from: f.id) == "A")
+  #expect(throws: PaperError.duplicate) { try f.b.client.receive(first, from: f.id) }
+  let answer = try f.b.client.seal("🍵", for: f.id)
+  #expect(try f.a.client.receive(answer, from: f.id) == "🍵")
+}
+
+@Test func limitsAndExpiry() throws {
+  let f = try Friends()
+  for bad in [
+    "", String(repeating: "x", count: 121), "a" + String(repeating: "\u{301}", count: 512),
+  ] {
+    #expect(throws: PaperError.malformed) { try f.a.client.seal(bad, for: f.id) }
+  }
+  let n = try f.a.client.seal(String(repeating: "a", count: 120), for: f.id, lifetime: 1)
+  f.b.now += 1
+  #expect(throws: PaperError.expired) { try f.b.client.receive(n, from: f.id) }
+  #expect(throws: PaperError.malformed) { try f.a.client.seal("a", for: f.id, lifetime: 604801) }
+  f.b.keys.remove(f.id)
+  #expect(throws: PaperError.invalidState) { try f.b.client.seal("lost", for: f.id) }
+}
+
+@Test func invalidAuthenticatedBody() throws {
+  let f = try Friends()
+  let n = try f.a.client.seal("a", for: f.id)
+  let p = try f.a.client.load(f.id)
+  for prefix: [UInt8] in [[0, 0], [0, 1, 255], [0, 1, 97, 1], [4, 1]] {
+    let malformed = try p.local.seal(
+      Data(prefix) + Data(count: 1026 - prefix.count), header: n.bytes.part(0, 118),
+      peer: #require(p.remote))
+    #expect(throws: PaperError.malformed) { try f.b.client.receive(malformed, from: f.id) }
+  }
+  #expect(try f.b.client.receive(n, from: f.id) == "a")
+}
+
+@Test func signedRequestsRequireTheRightChallengeAndInbox() throws {
+  let f = try Friends()
+  let n = try f.a.client.seal("note", for: f.id)
+  let a = f.invite.bytes.part(53, 117)
+  let b = f.claim.bytes.part(117, 181)
+  let q = try f.a.client.challengeRequest(.enqueue, for: f.id)
+  let c = try Frame.challenge(now: f.a.now)
+  let send = try f.a.client.sign(q, challenge: c, note: n)
+  try q.verifyRequest(send, challenge: c, keys: a, now: f.a.now)
+  #expect(throws: PaperError.authentication) {
+    try q.verifyRequest(send, challenge: c, keys: b, now: f.a.now)
+  }
+  #expect(throws: PaperError.authentication) {
+    try q.verifyRequest(send, challenge: changed(c, 10), keys: a, now: f.a.now)
+  }
+  #expect(throws: PaperError.expired) {
+    try q.verifyRequest(send, challenge: c, keys: a, now: f.a.now + 60)
+  }
+  #expect(throws: PaperError.authentication) {
+    try q.verifyRequest(changed(send, send.bytes.count - 1), challenge: c, keys: a, now: f.a.now)
+  }
+  let ack = try f.b.client.challengeRequest(.acknowledge, for: f.id)
+  let other = try Frame.challenge(now: f.b.now)
+  #expect(throws: PaperError.invalidState) { try f.b.client.sign(ack, challenge: other, note: n) }
+  _ = try f.b.client.receive(n, from: f.id)
+  let signed = try f.b.client.sign(ack, challenge: other, note: n)
+  try ack.verifyRequest(signed, challenge: other, keys: b, now: f.b.now)
+}
