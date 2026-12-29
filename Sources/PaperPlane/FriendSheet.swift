@@ -39,6 +39,17 @@ import PaperCrypto
   @objc func tap(_ sender: NSButton) {
     if sender === primary { action?() } else { alternate?() }
   }
+  func offerReset() {
+    heading.stringValue = "Can’t open your notes"
+    detail.stringValue =
+      "Starting over clears saved notes and your connection on this Mac. You’ll need a new invite."
+    code.stringValue = ""
+    primary.title = "Start over"
+    secondary.title = "Not now"
+    primary.isHidden = false
+    secondary.isHidden = false
+  }
+
   func confirmRemoval(error: String?) {
     heading.stringValue = "Remove this friend?"
     detail.stringValue =
@@ -95,7 +106,9 @@ import PaperCrypto
     }
     heading.stringValue = title
     detail.stringValue =
-      error ?? (waiting && link != .removing ? "Can’t connect right now. We’ll keep trying." : text)
+      error
+      ?? (waiting && link != .removing && link != .blocked
+        ? "Can’t connect right now. We’ll keep trying." : text)
     primary.title = main
     primary.isHidden = main.isEmpty
     secondary.title = other

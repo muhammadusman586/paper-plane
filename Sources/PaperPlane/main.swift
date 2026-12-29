@@ -202,7 +202,16 @@ class Desktop: NSObject, NSApplicationDelegate {
 
   func updateCount() {
     let prefix = friends?.saveFailed == true ? "Couldn’t save · " : friends?.caption ?? ""
-    count.stringValue = prefix + "\(note.string.count) / 120"
+    let retrying = friends?.retrying == true && friends?.saveFailed != true
+    count.frame =
+      retrying
+      ? NSRect(x: 48, y: 45, width: 218, height: 32) : NSRect(x: 48, y: 53, width: 185, height: 16)
+    count.maximumNumberOfLines = retrying ? 2 : 1
+    count.usesSingleLineMode = !retrying
+    count.font =
+      retrying ? .systemFont(ofSize: 11) : .monospacedSystemFont(ofSize: 11, weight: .regular)
+    let status = retrying ? "Can’t connect right now.\nWe’ll keep trying.    " : prefix
+    count.stringValue = status + "\(note.string.count) / 120"
     button.isEnabled =
       !note.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       && note.string.count <= Note.limit && note.string.utf8.count <= 1024

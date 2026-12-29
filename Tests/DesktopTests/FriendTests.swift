@@ -75,6 +75,8 @@ import Testing
       }
       v.render(.joining, name: "Sky", waiting: true)
       try capture(v, "offline")
+      v.offerReset()
+      try capture(v, "start-over")
       d.editor.contentView = d.sheet
       d.count.stringValue = "Ash · 22 / 120"
       try capture(d.sheet, "write")
@@ -148,7 +150,15 @@ import Testing
       friends.caption = "Friend · "
       d.updateCount()
       try capture(d.sheet, "refresh")
+      friends.saveFailed = false
+      friends.caption = "Friend · Waiting · "
+      d.updateCount()
+      try capture(d.sheet, "before-retry")
+      friends.retrying = true
+      d.updateCount()
+      try capture(d.sheet, "retrying")
       d.friends = nil
+      d.updateCount()
       try capture(d.plane, "landed")
       d.note.stringValue = "Coffee after the rain?"
       d.note.isEditable = false
@@ -274,4 +284,90 @@ import Testing
   #expect(morning == UInt64(now.timeIntervalSince1970) + 24 * 3600)
   #expect(QuietChoice.indefinite.deadline() == .max)
   #expect(QuietChoice.off.deadline() == nil)
+}
+
+@MainActor @Test func pastedInviteClearsOnlyWhenUnchanged() async throws {
+  _ = NSApplication.shared
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let board = NSPasteboard.withUniqueName()
+  defer { board.releaseGlobally() }
+  let source = try Delivery(directory: root, keys: MemoryKeys())
+  let value = try source.invite()
+  for replace in [true, false] {
+    let desktop = Desktop()
+    desktop.hidden = true
+    desktop.configure()
+    let friends = Friends(
+      desktop, board: board,
+      environment: ["PAPER_TRIAL_DIR": root.appendingPathComponent(UUID().uuidString).path])
+    desktop.friends = friends
+    _ = try await friends.mailbox.load()
+    board.clearContents()
+    board.setString(value, forType: .string)
+    friends.secondary()
+    if replace {
+      board.clearContents()
+      board.setString("replacement", forType: .string)
+    }
+    await friends.changing?.value
+    #expect(friends.link == .joining)
+    let correct =
+      replace
+      ? board.string(forType: .string) == "replacement" : board.string(forType: .string) == nil
+    #expect(correct)
+  }
+}
+
+@MainActor @Test func mismatchRequiresExplicitReset() async throws {
+  _ = NSApplication.shared
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let keys = MemoryKeys()
+  do {
+    let store = try Delivery(directory: root, keys: keys)
+    _ = try store.invite()
+  }
+  let desktop = Desktop()
+  desktop.hidden = true
+  desktop.configure()
+  let friends = Friends(desktop, environment: ["PAPER_TRIAL_DIR": root.path])
+  desktop.friends = friends
+  await friends.refresh()
+  #expect(friends.needsReset && friends.view.primary.title == "Start over")
+  friends.secondary()
+  await friends.refresh()
+  do {
+    let original = try Delivery(directory: root, keys: keys)
+    guard case .invited = try original.state().link else { throw PaperError.invalidState }
+  }
+  friends.present()
+  friends.primary()
+  await friends.changing?.value
+  #expect(!friends.needsReset && friends.ready && friends.link == .empty)
+  _ = try await friends.mailbox.change(.invite)
+}
+
+@MainActor @Test func badReplyLeavesInviteUsable() async throws {
+  guard let address = ProcessInfo.processInfo.environment["PAPER_TEST_BAD_RELAY"] else { return }
+  _ = NSApplication.shared
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let desktop = Desktop()
+  desktop.hidden = true
+  desktop.configure()
+  let friends = Friends(
+    desktop, environment: ["PAPER_TRIAL_DIR": root.path, "PAPER_RELAY": address])
+  desktop.friends = friends
+  await friends.refresh()
+  friends.present()
+  friends.primary()
+  await friends.changing?.value
+  await friends.refresh()
+  #expect(friends.ready && friends.waiting && !friends.needsReset)
+  #expect(friends.view.primary.isEnabled && friends.view.secondary.isEnabled)
+  #expect(friends.view.detail.stringValue == "Can’t connect right now. We’ll keep trying.")
+  friends.secondary()
+  await friends.changing?.value
+  #expect(friends.link == .empty)
 }
