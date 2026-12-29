@@ -34,7 +34,7 @@ public enum Kind: UInt8, Sendable {
   var prefix: Data { Data([80, 80, 1, 0, rawValue]) }
 }
 
-public enum Operation: UInt8, Sendable {
+public enum RelayOperation: UInt8, Sendable {
   case register = 1
   case claim, confirm, approve, status, enqueue, fetch, acknowledge, cancel, revoke
   var length: Int {
@@ -75,7 +75,7 @@ public struct Frame: Sendable, Equatable {
     case .challenge: try requireWire(d.count == 45)
     case .revocation: try requireWire(d.count == 214 && d[21] < 2)
     case .request, .challengeRequest:
-      guard d.count >= 23, d[21] < 2, let op = Operation(rawValue: d[22]), op != .revoke else {
+      guard d.count >= 23, d[21] < 2, let op = RelayOperation(rawValue: d[22]), op != .revoke else {
         throw PaperError.malformed
       }
       if op == .register || op == .confirm { try requireWire(d[21] == 0) }
@@ -101,7 +101,7 @@ public struct Frame: Sendable, Equatable {
       default: break
       }
     case .result:
-      guard d.count >= 9, let op = Operation(rawValue: d[5]), d[6] <= 4,
+      guard d.count >= 9, let op = RelayOperation(rawValue: d[5]), d[6] <= 4,
         d.number(7, 2) == UInt64(d.count - 9)
       else { throw PaperError.malformed }
       if d[6] == 0 && op == .fetch {

@@ -7,7 +7,7 @@ final class Device {
   var now: UInt64 = 1_700_000_000
   let keys = MemoryKeys()
   let inbox = MemoryInbox()
-  var client: PaperCrypto { PaperCrypto(keys: keys, inbox: inbox, clock: { self.now }) }
+  var client: PaperClient { PaperClient(keys: keys, inbox: inbox, clock: { self.now }) }
 }
 
 struct Friends {

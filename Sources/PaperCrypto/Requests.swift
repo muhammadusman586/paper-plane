@@ -9,7 +9,9 @@ extension Frame {
     }
   }
 
-  public static func result(_ op: Operation, status: UInt8, body: Data = Data()) throws -> Frame {
+  public static func result(_ op: RelayOperation, status: UInt8, body: Data = Data()) throws
+    -> Frame
+  {
     try requireWire(body.count <= 4087)
     return try Frame(
       Kind.result.prefix + Data([op.rawValue, status]) + integer(UInt16(body.count)) + body)
@@ -23,7 +25,7 @@ extension Frame {
   public func verifyRequest(_ request: Frame, challenge: Frame, keys: Data, now: UInt64) throws {
     guard kind == .challengeRequest, challenge.kind == .challenge, request.kind == .request,
       bytes.part(5, 23) == request.bytes.part(5, 23), challenge.bytes == request.bytes.part(23, 68),
-      let op = Operation(rawValue: bytes[22])
+      let op = RelayOperation(rawValue: bytes[22])
     else { throw PaperError.authentication }
     try challenge.current(now)
     let body = request.bytes.part(70, request.bytes.count - 64)
@@ -55,8 +57,8 @@ extension Frame {
   }
 }
 
-extension PaperCrypto {
-  public func challengeRequest(_ op: Operation, for id: Data) throws -> Frame {
+extension PaperClient {
+  public func challengeRequest(_ op: RelayOperation, for id: Data) throws -> Frame {
     let p = try load(id)
     guard p.identity != nil else { throw PaperError.invalidState }
     return try Frame(Kind.challengeRequest.prefix + id + Data([p.role, op.rawValue]))
@@ -65,7 +67,7 @@ extension PaperCrypto {
   public func sign(_ request: Frame, challenge: Frame, note: Frame? = nil) throws -> Frame {
     guard request.kind == .challengeRequest, challenge.kind == .challenge,
       let id = request.friendshipID,
-      let op = Operation(rawValue: request.bytes[22])
+      let op = RelayOperation(rawValue: request.bytes[22])
     else { throw PaperError.malformed }
     try challenge.current(clock())
     let p = try load(id)

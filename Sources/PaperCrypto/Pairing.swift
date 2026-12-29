@@ -52,7 +52,7 @@ struct Pair: Codable {
   }
 }
 
-public final class PaperCrypto {
+public final class PaperClient {
   let store: KeyStorage
   let inbox: Inbox
   let clock: () -> UInt64
@@ -193,7 +193,7 @@ public final class PaperCrypto {
   public func activate(_ id: Data, status: Frame) throws {
     var p = try load(id)
     guard p.phase == .approved, status.kind == .result,
-      status.bytes[5] == Operation.status.rawValue, status.bytes[6] == 0
+      status.bytes[5] == RelayOperation.status.rawValue, status.bytes[6] == 0
     else { throw PaperError.invalidState }
     let d = status.bytes
     guard d[9] == 3 else {

@@ -1,6 +1,6 @@
 import Foundation
 
-extension PaperCrypto {
+extension PaperClient {
   public func seal(_ text: String, for id: Data, lifetime: UInt64 = 604800) throws -> Frame {
     try requireWire((1...1024).contains(text.utf8.count) && text.count <= 120)
     let now = clock()
