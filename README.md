@@ -27,9 +27,9 @@ See the [before and after pictures](docs/quiet-time/README.md).
 ## When delivery pauses
 
 - **Clock was ahead.** A note dated more than two minutes ahead waits until its time is close enough. Other notes go out in order.
-- **Connection paused.** After two consecutive rejected fetches the Mac keeps your queue and stops sending. You can still open saved notes. Paper Plane checks again about once a minute and resumes on a successful fetch. A pause alone cannot tell you whether a friend removed you. Reset clears saved and queued notes and ends that connection.
+- **Connection paused.** After two consecutive rejected fetches the Mac keeps your queue and stops sending. You can still open saved notes. Paper Plane checks again about once a minute and resumes on a successful fetch. A pause alone cannot tell you whether a friend removed you. Choose Close to keep your notes and let the app retry. Reset asks once before deleting saved and waiting notes and ending the friendship. Return chooses Close or Cancel. If the connection recovers, the question closes automatically.
 - **No response.** One connection failure ends that sync attempt. A busy or rejected send still lets the app check for incoming notes.
-- **Can’t open your notes.** An empty interrupted setup finishes automatically. If the database is damaged or no longer matches the Keychain, choose Not now to leave the data alone. Start over clears local notes and the connection, then queues a signed removal if the old keys are available. Otherwise, ask your friend to remove you before pairing again. A locked Keychain alone never triggers Start over.
+- **Can’t open your notes.** An empty interrupted setup finishes automatically. If the database is damaged or no longer matches the Keychain, choose Not now to leave the data alone. Start over clears local notes and the connection, then queues a signed removal if the old keys are available. If this Mac can’t close the old connection, ask your old friend to remove you before adding a friend. A locked Keychain alone never triggers Start over.
 
 See the [recovery and retry screens](docs/recovery/README.md).
 
