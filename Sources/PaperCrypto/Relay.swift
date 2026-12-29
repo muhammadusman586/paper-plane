@@ -1,0 +1,52 @@
+import Foundation
+
+enum RelayFailure: Error { case offline, full, rejected }
+
+final class Relay: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+  private let address: URL
+  private let done = DispatchSemaphore(value: 0)
+  private var bytes = Data()
+  private var ok = false
+  init(_ address: String) throws {
+    guard let url = URL(string: address), let port = url.port, (1...65535).contains(port),
+      address == "http://127.0.0.1:\(port)" || address == "http://127.0.0.1:\(port)/"
+    else { throw PaperError.malformed }
+    self.address = url
+  }
+
+  func post(_ frame: Frame) throws -> Frame {
+    let config = URLSessionConfiguration.ephemeral
+    config.connectionProxyDictionary = [:]
+    config.urlCache = nil
+    config.timeoutIntervalForResource = 4
+    let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+    defer { session.finishTasksAndInvalidate() }
+    bytes = Data()
+    ok = false
+    var request = URLRequest(url: address)
+    request.httpMethod = "POST"
+    request.httpBody = frame.bytes
+    request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+    session.dataTask(with: request).resume()
+    done.wait()
+    guard ok else { throw RelayFailure.offline }
+    return try Frame(bytes)
+  }
+
+  func urlSession(
+    _ session: URLSession, task: URLSessionTask,
+    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+    completionHandler: @escaping @Sendable (URLRequest?) -> Void
+  ) { completionHandler(nil) }
+  func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+    if bytes.count + data.count > 4096 {
+      dataTask.cancel()
+      return
+    }
+    bytes.append(data)
+  }
+  func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+    ok = error == nil && (task.response as? HTTPURLResponse)?.statusCode == 200
+    done.signal()
+  }
+}

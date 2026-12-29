@@ -10,3 +10,11 @@ The Swift library implements the client steps in [Wire v1](SECURITY.md). It does
 - Block delivery before calling revoke. Reuse the saved signed revocation for retries. The caller still needs the journal, backup exclusions, retention deadlines and recovery checks in the security design. Cancellation or a failed pairing saves a signed revocation before erasing the identity whenever the peer keys are known. Resume it with `resume(_:kind: .revocation)` and retry it like an active revocation. Without a claim the invite expires in ten minutes. Expired pending state is burned on access. A disconnected Mac needs a cleanup pass on startup.
 
 The [shared fixtures](../Fixtures/v1/README.md) use synthetic data. Automated tests never instantiate KeychainKeys.
+
+## Local delivery
+
+Use one Delivery on a serial background queue, with one directory and one dedicated key store per copy. Call sync periodically, including while disconnected. It runs cleanup before network work and persists backoff. Call landed after animation, read on click and dismiss only after the reader closes. A rejected active request suspends the route until explicit removal because Wire v1 cannot distinguish revocation from a generic rejection. A disconnected recipient is invisible to the sender. Waiting indicates local retries and sent means relay acceptance.
+
+The excluded directory holds an exclusive SQLite database with a prepared and committed snapshot. The protected marker contains the pair, generation and snapshot digest together so signing keys never enter SQLite. Recovery promotes only a matching preparation. Missing or inconsistent state fails closed. Initial setup requires an entitled signed app for Keychain access. The store supports one friendship at a time and rewrites its bounded snapshot on changes.
+
+Run `swift test`, then `swift build --product ProcessClient && (cd relay && npm ci && node delivery.mjs)` with Node 26. The process harness uses only temporary synthetic keys, a private temporary invite exchange and a loopback fault proxy. It kills clients at acknowledgement and acceptance boundaries and restarts the actual local relay against the same database.

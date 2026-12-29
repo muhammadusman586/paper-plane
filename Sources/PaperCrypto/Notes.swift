@@ -16,6 +16,14 @@ extension PaperClient {
   }
 
   public func receive(_ note: Frame, from id: Data) throws -> String {
+    let text = try decrypt(note, from: id)
+    let d = note.bytes
+    try inbox.insert(
+      friend: id, direction: d[21], id: d.part(86, 102), frame: d, expires: d.number(110))
+    return text
+  }
+
+  func decrypt(_ note: Frame, from id: Data) throws -> String {
     guard note.kind == .note else { throw PaperError.malformed }
     try note.current(clock())
     let d = note.bytes
@@ -30,8 +38,6 @@ extension PaperClient {
     else { throw PaperError.malformed }
     guard try load(id).phase == .active else { throw PaperError.invalidState }
     try note.current(clock())
-    try inbox.insert(
-      friend: id, direction: d[21], id: d.part(86, 102), frame: d, expires: d.number(110))
     return text
   }
 }
