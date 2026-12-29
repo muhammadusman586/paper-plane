@@ -18,7 +18,10 @@ class Desktop: NSObject, NSApplicationDelegate {
   private var previousDraft: String?
   private var localMouse: Any?
   private var globalMouse: Any?
-  private(set) var state = State.writing {
+  var friends: Friends?
+  var hidden = false
+  var sending = false
+  var state = State.writing {
     didSet {
       clock?.invalidate()
       clock = nil
@@ -47,21 +50,26 @@ class Desktop: NSObject, NSApplicationDelegate {
   var center: CGPoint { CGPoint(x: panel.frame.midX, y: panel.frame.midY) }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
+    hidden = CommandLine.arguments.contains("--offscreen")
     configure()
-    status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-    status?.button?.image = NSImage(
-      systemSymbolName: "paperplane", accessibilityDescription: "Paper Plane")
-    status?.menu = NSApp.mainMenu?.items.first?.submenu?.copy() as? NSMenu
+    if !hidden {
+      status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+      status?.button?.image = NSImage(
+        systemSymbolName: "paperplane", accessibilityDescription: "Paper Plane")
+      status?.menu = NSApp.mainMenu?.items.first?.submenu?.copy() as? NSMenu
+    }
     editor.center()
-    showEditor()
+    friends = Friends(self)
+    friends?.start()
+    if !hidden { editor.orderFront(nil) }
   }
 
   func showEditor() {
-    NSApp.activate()
+    guard !hidden else { return }
     editor.makeKeyAndOrderFront(nil)
     editor.makeFirstResponder(note)
   }
-  func showPanel() { panel.makeKeyAndOrderFront(nil) }
+  func showPanel() { if !hidden { panel.orderFront(nil) } }
 
   func syncMouse(at point: CGPoint? = nil) {
     guard grab == nil, state == .ready || state == .landed else { return }
@@ -84,37 +92,55 @@ class Desktop: NSObject, NSApplicationDelegate {
     }
   }
 
+  @objc func addFriend() { friends?.present() }
   @objc func newNote() {
+    guard !sending, editor.contentView === sheet else { return }
     if !note.string.isEmpty { previousDraft = note.string }
     note.stringValue = ""
     recoverDraft()
   }
-  @objc func closeNote() { editor.close() }
-  func configure() {
-    let menu = NSMenu()
-    let items = NSMenu()
-    menu.addItem(withTitle: "Paper Plane", action: nil, keyEquivalent: "").submenu = items
-    items.addItem(withTitle: "New Note", action: #selector(newNote), keyEquivalent: "n").target =
-      self
-    items.addItem(withTitle: "Bring Back Note", action: #selector(recover), keyEquivalent: "b")
-      .target = self
-    items.addItem(withTitle: "Fold / Throw / Open", action: #selector(advance), keyEquivalent: "\r")
-      .target = self
-    items.addItem(withTitle: "Close Note", action: #selector(closeNote), keyEquivalent: "w")
-      .target = self
-    items.addItem(.separator())
-    items.addItem(
-      withTitle: "Quit Paper Plane", action: #selector(NSApplication.terminate(_:)),
-      keyEquivalent: "q")
-    let edit = NSMenu(title: "Edit")
-    menu.addItem(withTitle: "Edit", action: nil, keyEquivalent: "").submenu = edit
-    for (name, key) in [("Cut", "x"), ("Copy", "c"), ("Paste", "v"), ("Select All", "a")] {
-      edit.addItem(
-        withTitle: name,
-        action: NSSelectorFromString(name == "Select All" ? "selectAll:" : name.lowercased() + ":"),
-        keyEquivalent: key)
+  @objc func closeNote() {
+    if let reader = friends?.incoming, reader.editor.isKeyWindow {
+      reader.editor.close()
+    } else if editor.contentView !== sheet && friends?.name == "" {
+      editor.contentView = sheet
+      showEditor()
+    } else {
+      editor.close()
     }
-    NSApp.mainMenu = menu
+  }
+  func configure(menuEnabled: Bool = true) {
+    if menuEnabled {
+      let menu = NSMenu()
+      let items = NSMenu()
+      menu.addItem(withTitle: "Paper Plane", action: nil, keyEquivalent: "").submenu = items
+      items.addItem(withTitle: "Add Friend", action: #selector(addFriend), keyEquivalent: "f")
+        .target = self
+      items.addItem(withTitle: "New Note", action: #selector(newNote), keyEquivalent: "n").target =
+        self
+      items.addItem(withTitle: "Bring Back Note", action: #selector(recover), keyEquivalent: "b")
+        .target = self
+      items.addItem(
+        withTitle: "Fold / Throw / Open", action: #selector(advance), keyEquivalent: "\r"
+      )
+      .target = self
+      items.addItem(withTitle: "Close Note", action: #selector(closeNote), keyEquivalent: "w")
+        .target = self
+      items.addItem(.separator())
+      items.addItem(
+        withTitle: "Quit Paper Plane", action: #selector(NSApplication.terminate(_:)),
+        keyEquivalent: "q")
+      let edit = NSMenu(title: "Edit")
+      menu.addItem(withTitle: "Edit", action: nil, keyEquivalent: "").submenu = edit
+      for (name, key) in [("Cut", "x"), ("Copy", "c"), ("Paste", "v"), ("Select All", "a")] {
+        edit.addItem(
+          withTitle: name,
+          action: NSSelectorFromString(
+            name == "Select All" ? "selectAll:" : name.lowercased() + ":"),
+          keyEquivalent: key)
+      }
+      NSApp.mainMenu = menu
+    }
     editor.title = "Paper Plane"
     editor.isReleasedWhenClosed = false
     editor.isOpaque = false
@@ -168,10 +194,10 @@ class Desktop: NSObject, NSApplicationDelegate {
   }
 
   func updateCount() {
-    count.stringValue = "\(note.string.count) / 120"
+    count.stringValue = (friends?.caption ?? "") + "\(note.string.count) / 120"
     button.isEnabled =
       !note.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      && note.string.count <= Note.limit
+      && note.string.count <= Note.limit && note.string.utf8.count <= 1024
   }
 
   func captureSheet() {
@@ -203,6 +229,11 @@ class Desktop: NSObject, NSApplicationDelegate {
   }
 
   @objc func advance() {
+    if let reader = friends?.incoming, reader.editor.isKeyWindow {
+      reader.advance()
+      return
+    }
+    guard !sending, editor.contentView === sheet else { return }
     switch state {
     case .writing:
       guard button.isEnabled, !note.hasMarkedText() else { return }
@@ -220,8 +251,8 @@ class Desktop: NSObject, NSApplicationDelegate {
       note.isSelectable = true
       note.setSelectedRange(NSRange(location: 0, length: 0))
       count.stringValue = Date.now.formatted(date: .omitted, time: .shortened)
-      button.title = "Edit"
-      button.setAccessibilityLabel("Edit note")
+      button.title = self is Incoming ? "Done" : "Edit"
+      button.setAccessibilityLabel(self is Incoming ? "Close note" : "Edit note")
       captureSheet()
       state = .opening
       began = now
@@ -241,6 +272,11 @@ class Desktop: NSObject, NSApplicationDelegate {
   }
 
   @objc func recover() {
+    guard !sending else { return }
+    if editor.contentView !== sheet {
+      showEditor()
+      return
+    }
     if note.string.isEmpty, let previousDraft {
       note.stringValue = previousDraft
       self.previousDraft = nil
@@ -248,7 +284,7 @@ class Desktop: NSObject, NSApplicationDelegate {
     recoverDraft()
   }
 
-  private func recoverDraft() {
+  func recoverDraft() {
     panel.orderOut(nil)
     grab = nil
     plane.clip = nil
@@ -324,6 +360,15 @@ class Desktop: NSObject, NSApplicationDelegate {
       }
     }
     if let flight {
+      if flight.delivered, let friends, friends.connected, reduced || elapsed >= flight.exitTime {
+        self.flight = nil
+        plane.clip = nil
+        panel.orderOut(nil)
+        sending = true
+        state = .writing
+        friends.send(note.string)
+        return
+      }
       let pose = flight.pose(at: reduced ? flight.duration : elapsed)
       plane.lift = reduced ? 0 : ease(elapsed / 0.26) * ease((flight.duration - elapsed) / 0.28)
       plane.bank = 0.17 * sin(elapsed * 6) * plane.lift
@@ -347,6 +392,6 @@ class Desktop: NSObject, NSApplicationDelegate {
 
 let app = NSApplication.shared
 let desktop = Desktop()
-app.setActivationPolicy(.accessory)
+app.setActivationPolicy(CommandLine.arguments.contains("--offscreen") ? .prohibited : .accessory)
 app.delegate = desktop
 app.run()

@@ -36,7 +36,7 @@ public struct Flight {
   private let start: CGPoint
   private let bounds: CGRect
   private let velocity: CGPoint
-  private let exitTime: Double
+  public let exitTime: Double
 
   public init(start: CGPoint, velocity: CGPoint, screen: CGRect) {
     self.start = start

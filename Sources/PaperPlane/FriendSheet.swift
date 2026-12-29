@@ -1,0 +1,87 @@
+import AppKit
+import PaperCrypto
+
+@MainActor final class FriendSheet: NSView {
+  let card = Sheet()
+  let heading = NSTextField(labelWithString: "")
+  let detail = NSTextField(wrappingLabelWithString: "")
+  let code = NSTextField(labelWithString: "")
+  let primary = FoldButton()
+  let secondary = NSButton()
+  var action: (() -> Void)?
+  var alternate: (() -> Void)?
+
+  init() {
+    super.init(frame: NSRect(x: 0, y: 0, width: 388, height: 266))
+    card.frame = bounds
+    addSubview(card)
+    heading.frame = NSRect(x: 48, y: 184, width: 292, height: 29)
+    heading.font = .systemFont(ofSize: 21, weight: .semibold)
+    detail.frame = NSRect(x: 48, y: 126, width: 292, height: 53)
+    detail.font = .systemFont(ofSize: 14)
+    detail.textColor = .secondaryLabelColor
+    code.frame = NSRect(x: 48, y: 89, width: 298, height: 44)
+    code.font = .monospacedSystemFont(ofSize: 12, weight: .medium)
+    code.maximumNumberOfLines = 2
+    code.lineBreakMode = .byClipping
+    primary.frame = NSRect(x: 213, y: 46, width: 127, height: 32)
+    secondary.frame = NSRect(x: 44, y: 46, width: 130, height: 32)
+    secondary.alignment = .left
+    secondary.font = .systemFont(ofSize: 13, weight: .medium)
+    for b in [primary, secondary] {
+      b.target = self
+      b.action = #selector(tap(_:))
+      b.isBordered = false
+    }
+    for v in [heading, detail, code, primary, secondary] { card.addSubview(v) }
+  }
+  required init?(coder: NSCoder) { nil }
+  @objc func tap(_ sender: NSButton) {
+    if sender === primary { action?() } else { alternate?() }
+  }
+  func render(_ link: DeliveryState.Link, name: String, waiting: Bool, error: String? = nil) {
+    var title = name.isEmpty ? "Add a friend" : "\(name) · Add a friend"
+    var text = "Make an invite or paste the one your friend sent you."
+    var main = "Make invite"
+    var other = "Paste invite"
+    code.stringValue = ""
+    switch link {
+    case .empty: break
+    case .invited:
+      title = "Invite ready"
+      text = "Send it privately to one friend. It works once and expires in 10 minutes."
+      main = "Copy invite"
+      other = "Cancel"
+    case .joining, .approved:
+      title = "Waiting for your friend"
+      text =
+        link == .joining
+        ? "You’ll compare fingerprints when they connect."
+        : "You approved. They need to approve too."
+      main = ""
+      other = "Cancel"
+    case .compare(let hash):
+      title = "Compare fingerprints"
+      text = "Call your friend. Approve only if every group matches on both Macs."
+      let hex = hash.map { String(format: "%02X", $0) }
+      code.stringValue = stride(from: 0, to: 32, by: 4).map { i in
+        (i == 16 ? "\n" : i == 0 ? "" : " ") + hex[i..<i + 4].joined()
+      }.joined()
+      main = "Approve"
+      other = "Don’t match"
+    case .blocked:
+      title = "Connection blocked"
+      text = "This friendship can’t send or receive notes."
+      main = "Reset"
+      other = ""
+    case .active: return
+    }
+    heading.stringValue = title
+    detail.stringValue =
+      error ?? (waiting ? "Waiting for the local relay. We’ll retry automatically." : text)
+    primary.title = main
+    primary.isHidden = main.isEmpty
+    secondary.title = other
+    secondary.isHidden = other.isEmpty
+  }
+}

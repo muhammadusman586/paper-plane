@@ -1,0 +1,223 @@
+import AppKit
+import PaperCrypto
+
+actor Mailbox {
+  enum Change: Sendable {
+    case invite
+    case join(String)
+    case approve(Data)
+    case cancel
+  }
+  private let directory: URL
+  private let trial: Bool
+  private let address: String
+  private var client: Delivery?
+  init(directory: URL, trial: Bool, address: String) {
+    self.directory = directory
+    self.trial = trial
+    self.address = address
+  }
+  func load() throws -> DeliveryState {
+    if client == nil {
+      client = try Delivery(
+        directory: directory, keys: trial ? MemoryKeys() : KeychainKeys(), address: address)
+    }
+    return try current().state()
+  }
+  private func current() throws -> Delivery {
+    guard let client else { throw PaperError.storage }
+    return client
+  }
+  func sync() throws -> DeliveryState {
+    try current().sync()
+    return try current().state()
+  }
+  func change(_ action: Change) throws -> DeliveryState {
+    let delivery = try current()
+    switch action {
+    case .invite: _ = try delivery.invite()
+    case .join(let value): try delivery.join(value)
+    case .approve(let hash): try delivery.approve(hash)
+    case .cancel: try delivery.revoke()
+    }
+    return try delivery.state()
+  }
+  func send(_ text: String) throws { try current().send(text) }
+  func landed(_ id: Data) throws { try current().landed(id) }
+  func read(_ id: Data) throws -> String { try current().read(id) }
+  func dismiss(_ id: Data) throws { try current().dismiss(id) }
+}
+
+@MainActor final class Friends {
+  unowned let desktop: Desktop
+  let mailbox: Mailbox
+  let name: String
+  let view = FriendSheet()
+  var link = DeliveryState.Link.empty
+  var waiting = false
+  var caption = ""
+  var connected: Bool { link == .active }
+  var incoming: Incoming?
+  var ready = false
+  var error: String?
+  var editing = false
+  var copied: Int?
+
+  init(_ desktop: Desktop, environment env: [String: String] = ProcessInfo.processInfo.environment)
+  {
+    self.desktop = desktop
+    let trial = env["PAPER_TRIAL_DIR"]
+    name = trial == nil ? "" : (env["PAPER_TRIAL_NAME"] ?? "")
+    let directory =
+      trial.map { URL(fileURLWithPath: $0) }
+      ?? URL.applicationSupportDirectory.appendingPathComponent("Paper Plane")
+    mailbox = Mailbox(
+      directory: directory, trial: trial != nil,
+      address: env["PAPER_RELAY"] ?? "http://127.0.0.1:8787")
+    view.action = { [weak self] in self?.primary() }
+    view.alternate = { [weak self] in self?.secondary() }
+  }
+
+  func start() {
+    if !name.isEmpty {
+      let shift = name == "Ash" ? -200.0 : 200.0
+      desktop.editor.setFrameOrigin(
+        CGPoint(x: desktop.editor.frame.minX + shift, y: desktop.editor.frame.minY))
+      desktop.editor.title = "Paper Plane · " + name
+      present()
+    }
+    Task {
+      while !Task.isCancelled {
+        do {
+          if !ready {
+            let state = try await mailbox.load()
+            ready = true
+            self.error = nil
+            if state.link != .empty && state.link != .active { present() }
+            apply(state)
+            if !name.isEmpty { FileHandle.standardOutput.write(Data("ready\n".utf8)) }
+          }
+          let state = try await mailbox.sync()
+          if !editing { apply(state) }
+        } catch {
+          ready = false
+          self.error = "Can’t access this store. Unlock your Mac or use the local trial."
+          render()
+        }
+        try? await Task.sleep(for: .seconds(1))
+      }
+    }
+  }
+
+  func present() {
+    guard desktop.state == .writing, !desktop.sending else { return }
+    if !connected {
+      desktop.editor.contentView = view
+      render()
+    }
+    if !desktop.hidden { desktop.editor.orderFront(nil) }
+  }
+
+  func render() {
+    guard desktop.editor.contentView === view else { return }
+    view.render(link, name: name, waiting: waiting, error: error)
+    view.primary.isEnabled = ready && !editing
+    view.secondary.isEnabled = ready && !editing
+    if copied != nil, case .invited = link { view.primary.title = "Copied" }
+  }
+
+  func apply(_ state: DeliveryState) {
+    let previous = link
+    link = state.link
+    waiting = state.waiting
+    if previous != link {
+      self.error = nil
+      if let copied, NSPasteboard.general.changeCount == copied {
+        NSPasteboard.general.clearContents()
+      }
+      copied = nil
+    }
+    if let incoming, incoming.message != state.landing { incoming.retire() }
+    guard connected else {
+      caption = ""
+      if previous == .active {
+        desktop.recover()
+        present()
+      }
+      render()
+      return
+    }
+    if desktop.editor.contentView === view {
+      desktop.editor.contentView = desktop.sheet
+      desktop.editor.makeFirstResponder(desktop.note)
+    }
+    let label = name.isEmpty ? "Friend" : name
+    caption = label + (waiting ? " · Waiting · " : state.sent ? " · Sent · " : " · ")
+    if desktop.state == .writing && !desktop.sending { desktop.updateCount() }
+    if incoming == nil, let id = state.landing {
+      let arrival = Incoming(id, mailbox: mailbox, hidden: desktop.hidden)
+      incoming = arrival
+      arrival.finished = { [weak self] in self?.incoming = nil }
+      arrival.arrive(shown: state.shown, left: name == "Ash")
+    }
+  }
+
+  func change(_ action: Mailbox.Change) {
+    guard !editing else { return }
+    editing = true
+    self.error = nil
+    render()
+    Task {
+      defer {
+        editing = false
+        render()
+      }
+      do { apply(try await mailbox.change(action)) } catch {
+        self.error = "That didn’t work. Check the invite or try a new one."
+      }
+    }
+  }
+
+  func primary() {
+    switch link {
+    case .empty: change(.invite)
+    case .invited(let value):
+      let board = NSPasteboard.general
+      board.clearContents()
+      board.declareTypes(
+        [.string, NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")], owner: nil)
+      if board.setString(value, forType: .string) {
+        copied = board.changeCount
+        render()
+      }
+    case .compare(let hash): change(.approve(hash))
+    case .blocked: change(.cancel)
+    default: break
+    }
+  }
+  func secondary() {
+    if link == .empty {
+      guard let content = NSPasteboard.general.string(forType: .string) else {
+        self.error = "Copy your friend’s invite first."
+        render()
+        return
+      }
+      change(.join(content.trimmingCharacters(in: .whitespacesAndNewlines)))
+    } else {
+      change(.cancel)
+    }
+  }
+
+  private(set) var sending: Task<Void, Never>?
+  func send(_ text: String) {
+    sending = Task {
+      do {
+        try await mailbox.send(text)
+        desktop.note.stringValue = ""
+        caption = (name.isEmpty ? "Friend" : name) + " · Waiting · "
+      } catch { caption = "Couldn’t save · " }
+      desktop.sending = false
+      desktop.recoverDraft()
+    }
+  }
+}
