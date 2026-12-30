@@ -7,14 +7,18 @@ import Testing
 private final class InterruptibleKeys: KeyStorage {
   var marker: Data?
   var locked = false
+  var denied = false
+  var reads = 0
   var interruptAfterBlock = false
   var failBefore = false
   var failAfter = false
   func load(_ id: Data) throws -> Data? {
+    reads += 1
     if locked { throw PaperError.storage }
     return marker
   }
   func save(_ value: Data, for id: Data) throws {
+    if denied { throw KeyAccessError.refused }
     if failBefore { throw PaperError.storage }
     marker = value
     if interruptAfterBlock { failBefore = true }
@@ -83,9 +87,19 @@ private func temporary(_ test: (URL) throws -> Void) throws {
   #expect(state.letters.isEmpty)
 }
 
-@Test func loopbackOnly() throws {
+@Test func relayOrigins() throws {
+  for good in [
+    "https://example.invalid", "https://relay.example.invalid:8443/", "http://127.0.0.1:8080",
+  ] {
+    _ = try Relay(good)
+  }
   for bad in [
-    "https://127.0.0.1:80", "http://localhost:8787", "http://127.0.0.1:80@invalid:80",
+    "https://", "https:///path", "https://user@example.invalid", "https://example.invalid?",
+    "https://example.invalid#fragment",
+    "https://example.invalid/path", "https://example.invalid:0", "https://example.invalid:65536",
+    "https://example.invalid:", "https://example.invalid/%2f",
+    "https://example.invalid\\@evil.invalid",
+    "http://example.invalid:80", "http://localhost:8787", "http://127.0.0.1:80@invalid:80",
     "http://127.0.0.1:80/path", "http://127.0.0.1:65536", "http://[::1]:8787",
   ] {
     #expect(throws: PaperError.malformed) { _ = try Relay(bad) }
@@ -287,19 +301,25 @@ private func temporary(_ test: (URL) throws -> Void) throws {
   }
 }
 
-@Test func resetRevokesReadableIdentity() throws {
-  try temporary { root in
+private func workspace(_ test: (URL) async throws -> Void) async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  try await test(root)
+}
+
+@Test func resetRevokesReadableIdentity() async throws {
+  try await workspace { root in
     let f = try Friends()
     let keys = MemoryKeys()
     do {
       let journal = try Journal(root, vault: keys, clock: { f.a.now })
       try journal.save(#require(f.a.keys.load(f.id)), for: f.id)
     }
-    try temporary { other in
+    try await workspace { other in
       do {
         let first = try Delivery(directory: other, keys: keys, startOver: true, clock: { f.a.now })
         first.post = { _ in try .result(.revoke, status: 1) }
-        try first.sync()
+        try await first.sync()
         #expect(try first.state().removalPending)
       }
       let reset = try Delivery(directory: other, keys: keys, clock: { f.a.now + 5 })
@@ -310,7 +330,7 @@ private func temporary(_ test: (URL) throws -> Void) throws {
         revoked = true
         return try .result(.revoke, status: 0)
       }
-      try reset.sync()
+      try await reset.sync()
       #expect(revoked)
     }
   }
@@ -335,4 +355,53 @@ private func temporary(_ test: (URL) throws -> Void) throws {
     }
     guard case .invited = try open.state().link else { throw PaperError.invalidState }
   }
+}
+
+@Test func oneKeyReadPerOpenJournal() throws {
+  try temporary { root in
+    let keys = InterruptibleKeys()
+    do {
+      let delivery = try Delivery(directory: root, keys: keys)
+      _ = try delivery.invite()
+      for _ in 0..<10 { _ = try delivery.state() }
+      #expect(throws: PaperError.storage) { _ = try Delivery(directory: root, keys: keys) }
+      #expect(keys.reads == 1)
+      guard case .invited = try delivery.state().link else { throw PaperError.invalidState }
+    }
+    let reopened = try Delivery(directory: root, keys: keys)
+    guard case .invited = try reopened.state().link else { throw PaperError.invalidState }
+    #expect(keys.reads == 2)
+  }
+}
+
+@Test func interruptedResetRestoresOnlyVerifiedReplacement() throws {
+  try temporary { root in
+    let keys = MemoryKeys()
+    let file = root.appendingPathComponent("delivery.sqlite")
+    _ = try Delivery(directory: root, keys: keys)
+    try FileManager.default.moveItem(at: file, to: file.appendingPathExtension("reset"))
+    try Data(repeating: 7, count: 8192).write(to: file)
+    let restored = try Delivery(directory: root, keys: keys)
+    #expect(try restored.state().link == .empty)
+    #expect(!FileManager.default.fileExists(atPath: file.path + ".reset"))
+  }
+}
+
+@Test func refusedResetKeepsOriginalFile() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let keys = InterruptibleKeys()
+  _ = try Delivery(directory: root, keys: keys)
+  let file = root.appendingPathComponent("delivery.sqlite")
+  let original = Data(repeating: 7, count: 8192)
+  try original.write(to: file)
+  keys.denied = true
+  #expect(throws: KeyAccessError.refused) {
+    _ = try Delivery(directory: root, keys: keys, startOver: true)
+  }
+  let preserved = try Data(contentsOf: file) == original
+  #expect(preserved)
+  keys.denied = false
+  #expect(throws: PaperError.mismatch) { _ = try Delivery(directory: root, keys: keys) }
+  _ = try Delivery(directory: root, keys: keys, startOver: true)
 }

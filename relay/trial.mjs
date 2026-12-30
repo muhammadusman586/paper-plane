@@ -67,7 +67,7 @@ if (mode === "stop") {
     ]);
     clearTimeout(timer);
     if (!ready) throw Error("Startup failed");
-    console.log("Ash and Sky ready on " + address);
+    console.log("Ash and Sky ready");
     if (mode === "check") {
       const client = spawn("../trial", ["stop"], {
         stdio: ["ignore", "inherit", "inherit"],

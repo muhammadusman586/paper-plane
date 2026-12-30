@@ -1,10 +1,27 @@
 import Foundation
 import Security
 
+public enum KeyAccessError: Error {
+  case refused, cancelled, locked, unavailable
+
+  init(_ status: OSStatus) {
+    switch status {
+    case errSecAuthFailed: self = .refused
+    case errSecUserCanceled: self = .cancelled
+    default: self = .unavailable
+    }
+  }
+}
+
 public protocol KeyStorage: AnyObject {
+  func checkAccess() throws
   func load(_ id: Data) throws -> Data?
   func save(_ value: Data, for id: Data) throws
   func remove(_ id: Data) throws
+}
+
+extension KeyStorage {
+  public func checkAccess() throws {}
 }
 
 public final class MemoryKeys: KeyStorage {
@@ -16,41 +33,52 @@ public final class MemoryKeys: KeyStorage {
 }
 
 public final class KeychainKeys: KeyStorage {
-  public init() {}
-  private func query(_ id: Data) -> [String: Any] {
-    [
+  private let service: String
+  public init() { service = "paper-plane.v1" }
+  init(service: String) { self.service = service }
+  public func checkAccess() throws {
+    var flags: SecKeychainStatus = 0
+    let status = SecKeychainGetStatus(nil, &flags)
+    guard status == errSecSuccess else { throw KeyAccessError(status) }
+    guard flags & kSecUnlockStateStatus != 0 else { throw KeyAccessError.locked }
+  }
+
+  private func query(_ id: Data) throws -> [String: Any] {
+    try checkAccess()
+    return [
       kSecClass as String: kSecClassGenericPassword,
-      kSecAttrService as String: "paper-plane.v1",
+      kSecAttrService as String: service,
       kSecAttrAccount as String: id.urlString,
-      kSecUseDataProtectionKeychain as String: true,
+      kSecUseDataProtectionKeychain as String: false,
       kSecAttrSynchronizable as String: false,
     ]
   }
   public func load(_ id: Data) throws -> Data? {
-    var q = query(id)
+    var q = try query(id)
     q[kSecReturnData as String] = true
     q[kSecMatchLimit as String] = kSecMatchLimitOne
     var item: CFTypeRef?
     let status = SecItemCopyMatching(q as CFDictionary, &item)
     if status == errSecItemNotFound { return nil }
-    guard status == errSecSuccess, let value = item as? Data else { throw PaperError.storage }
+    guard status == errSecSuccess, let value = item as? Data else { throw KeyAccessError(status) }
     return value
   }
   public func save(_ value: Data, for id: Data) throws {
-    let q = query(id)
+    let q = try query(id)
     let attrs: [String: Any] = [
-      kSecValueData as String: value,
-      kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+      kSecValueData as String: value
     ]
     var status = SecItemUpdate(q as CFDictionary, attrs as CFDictionary)
     if status == errSecItemNotFound {
       status = SecItemAdd(q.merging(attrs) { _, new in new } as CFDictionary, nil)
     }
-    guard status == errSecSuccess else { throw PaperError.storage }
+    guard status == errSecSuccess else { throw KeyAccessError(status) }
   }
   public func remove(_ id: Data) throws {
-    let status = SecItemDelete(query(id) as CFDictionary)
-    guard status == errSecSuccess || status == errSecItemNotFound else { throw PaperError.storage }
+    let status = SecItemDelete(try query(id) as CFDictionary)
+    guard status == errSecSuccess || status == errSecItemNotFound else {
+      throw KeyAccessError(status)
+    }
   }
 }
 

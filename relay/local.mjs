@@ -2,9 +2,13 @@ import { build } from "esbuild";
 import { Log, LogLevel, Miniflare } from "miniflare";
 import { pathToFileURL } from "node:url";
 
-export async function start(port, resourcePersistencePath) {
+export async function start(
+  port,
+  resourcePersistencePath,
+  entry = "src/index.ts",
+) {
   const bundle = await build({
-    entryPoints: ["src/index.ts"],
+    entryPoints: [entry],
     bundle: true,
     format: "esm",
     external: ["cloudflare:workers"],
@@ -35,6 +39,10 @@ export async function start(port, resourcePersistencePath) {
             },
           },
           env: {
+            PAPER_ENV: {
+              type: "text",
+              value: entry === "test/edge.ts" ? "hosted" : "local",
+            },
             RELAY: {
               type: "durable-object",
               worker: "relay",
@@ -60,7 +68,7 @@ if (
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
   const server = await start(8787, ".wrangler/local");
-  console.log("Listening on", server.url.origin);
+  console.log("Local relay ready");
   for (const signal of ["SIGINT", "SIGTERM"])
     process.once(signal, async () => {
       await server.close();

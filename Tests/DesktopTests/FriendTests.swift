@@ -1,5 +1,6 @@
 import AppKit
 import Testing
+import os
 
 @testable import PaperCrypto
 @testable import PaperPlane
@@ -77,6 +78,21 @@ import Testing
       try capture(v, "confirm-reset")
       v.render(.joining, name: "Sky", waiting: true)
       try capture(v, "offline")
+      v.render(
+        .empty, name: "", waiting: false,
+        error: "Can’t access this store. Unlock your Mac or use the local trial.")
+      v.primary.isEnabled = false
+      v.secondary.isEnabled = false
+      try capture(v, "before-access")
+      v.primary.isEnabled = true
+      v.secondary.isEnabled = true
+      for (name, problem) in [
+        ("refused", KeyAccessError.refused), ("cancelled", .cancelled), ("locked", .locked),
+        ("unavailable", .unavailable),
+      ] {
+        v.offerRetry(problem)
+        try capture(v, name)
+      }
       v.offerReset()
       try capture(v, "start-over")
       d.editor.contentView = d.sheet
@@ -474,4 +490,135 @@ import Testing
   #expect(view.primary.title == "Close")
   await friends.changing?.value
   withExtendedLifetime(desktop) {}
+}
+
+@Test func packagedRelayWins() {
+  let override = ["PAPER_RELAY": "http://127.0.0.1:4000"]
+  let packaged = ["PaperRelayURL": "https://example.invalid"]
+  #expect(Mailbox.address(info: packaged, env: override) == "https://example.invalid")
+  #expect(Mailbox.address(info: [:], env: [:]) == "http://127.0.0.1:8787")
+  #expect(Mailbox.address(info: [:], env: override) == override["PAPER_RELAY"])
+  #expect(Mailbox.address(info: ["PaperRelayURL": 42], env: override).isEmpty)
+}
+
+private final class CountingKeys: KeyStorage, Sendable {
+  struct State {
+    var reads = 0
+    var failure: KeyAccessError?
+    var writeFailure: KeyAccessError?
+    var marker: Data?
+  }
+  let state = OSAllocatedUnfairLock(initialState: State())
+  func load(_ id: Data) throws -> Data? {
+    try state.withLock {
+      $0.reads += 1
+      if let failure = $0.failure { throw failure }
+      return $0.marker
+    }
+  }
+  func checkAccess() throws {
+    if state.withLock({ $0.failure == .locked }) { throw KeyAccessError.locked }
+  }
+  func save(_ value: Data, for id: Data) throws {
+    try state.withLock {
+      if let failure = $0.writeFailure { throw failure }
+      $0.marker = value
+    }
+  }
+  func remove(_ id: Data) { state.withLock { $0.marker = nil } }
+}
+
+@MainActor @Test(arguments: [KeyAccessError.refused, .cancelled, .unavailable])
+func refusedKeyAccessPausesRefresh(_ problem: KeyAccessError) async throws {
+  _ = NSApplication.shared
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let keys = CountingKeys()
+  _ = try Delivery(directory: root, keys: keys)
+  let initial = keys.state.withLock { state in
+    state.failure = problem
+    state.reads = 0
+    return state.marker
+  }
+  let desktop = Desktop()
+  desktop.hidden = true
+  desktop.configure()
+  let friends = Friends(desktop, environment: ["PAPER_TRIAL_DIR": root.path], vault: keys)
+  desktop.friends = friends
+  for _ in 0..<30 { await friends.refresh() }
+  let count = keys.state.withLock { $0.reads }
+  #expect(count == 1)
+  #expect(!friends.ready && !friends.needsReset)
+  #expect(friends.view.primary.title == "Try again" && friends.view.primary.isEnabled)
+  #expect(desktop.editor.contentView === friends.view)
+  #expect(friends.view.secondary.title == "Not now")
+  let message = friends.view.detail.stringValue
+  #expect(!message.contains("store") && !message.contains("local trial"))
+  switch problem {
+  case .refused: #expect(message.contains("Choose Always Allow"))
+  case .cancelled: #expect(message.contains("cancelled"))
+  case .locked: Issue.record("Unexpected lock")
+  case .unavailable: #expect(message.contains("other copy"))
+  }
+  #expect(keys.state.withLock { $0.marker == initial })
+  friends.primary()
+  await friends.changing?.value
+  for _ in 0..<30 { await friends.refresh() }
+  #expect(!friends.ready && !friends.needsReset)
+  #expect(keys.state.withLock { $0.reads == 2 && $0.marker == initial })
+  keys.state.withLock { $0.failure = nil }
+  for _ in 0..<30 { await friends.refresh() }
+  #expect(!friends.ready && keys.state.withLock { $0.reads == 2 })
+  friends.primary()
+  await friends.changing?.value
+  #expect(friends.ready && !friends.needsReset)
+  for _ in 0..<30 { await friends.refresh() }
+  #expect(keys.state.withLock { $0.reads == 3 && $0.marker == initial })
+}
+
+@MainActor @Test func deniedWriteDoesNotPromptForReadback() async throws {
+  _ = NSApplication.shared
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let keys = CountingKeys()
+  let desktop = Desktop()
+  desktop.hidden = true
+  desktop.configure()
+  let friends = Friends(desktop, environment: ["PAPER_TRIAL_DIR": root.path], vault: keys)
+  desktop.friends = friends
+  await friends.refresh()
+  keys.state.withLock { $0.writeFailure = .refused }
+  friends.primary()
+  await friends.changing?.value
+  for _ in 0..<30 { await friends.refresh() }
+  #expect(keys.state.withLock { $0.reads == 1 })
+  #expect(!friends.ready && !friends.needsReset && friends.view.primary.title == "Try again")
+  keys.state.withLock { $0.writeFailure = nil }
+  friends.primary()
+  await friends.changing?.value
+  #expect(friends.ready && friends.link == .empty)
+  #expect(keys.state.withLock { $0.reads == 2 })
+}
+
+@MainActor @Test(arguments: [true, false])
+func lockRecoversAutomatically(atLaunch: Bool) async throws {
+  _ = NSApplication.shared
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let keys = CountingKeys()
+  let desktop = Desktop()
+  desktop.hidden = true
+  desktop.configure()
+  let friends = Friends(desktop, environment: ["PAPER_TRIAL_DIR": root.path], vault: keys)
+  desktop.friends = friends
+  if !atLaunch { await friends.refresh() }
+  let before = atLaunch ? 0 : 1
+  keys.state.withLock { $0.failure = .locked }
+  for _ in 0..<30 { await friends.refresh() }
+  #expect(!friends.ready && !friends.needsReset)
+  #expect(friends.view.detail.stringValue.contains("Unlock your Mac"))
+  #expect(keys.state.withLock { $0.reads == before })
+  keys.state.withLock { $0.failure = nil }
+  for _ in 0..<30 { await friends.refresh() }
+  #expect(friends.ready && keys.state.withLock { $0.reads == before + 1 })
 }

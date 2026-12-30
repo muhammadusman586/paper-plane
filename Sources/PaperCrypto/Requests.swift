@@ -23,7 +23,8 @@ extension Frame {
   }
 
   public func verifyRequest(_ request: Frame, challenge: Frame, keys: Data, now: UInt64) throws {
-    guard kind == .challengeRequest, challenge.kind == .challenge, request.kind == .request,
+    guard request.environment == environment, challenge.environment == environment,
+      kind == .challengeRequest, challenge.kind == .challenge, request.kind == .request,
       bytes.part(5, 23) == request.bytes.part(5, 23), challenge.bytes == request.bytes.part(23, 68),
       let op = RelayOperation(rawValue: bytes[22])
     else { throw PaperError.authentication }
@@ -39,11 +40,11 @@ extension Frame {
     case .claim, .confirm:
       let offset = op == .claim ? 117 : 53
       guard body.part(offset, offset + 64) == keys else { throw PaperError.authentication }
-      try Frame(body).current(now)
+      try Frame(body, environment: environment).current(now)
     case .enqueue:
       guard body.part(22, 54) == keys.hash256 else { throw PaperError.authentication }
-      try Frame(body).current(now)
-    case .approve: try Frame(body).verifySignature(keys: keys)
+      try Frame(body, environment: environment).current(now)
+    case .approve: try Frame(body, environment: environment).verifySignature(keys: keys)
     default: break
     }
     try request.verifySignature(keys: keys)
@@ -61,11 +62,14 @@ extension PaperClient {
   public func challengeRequest(_ op: RelayOperation, for id: Data) throws -> Frame {
     let p = try load(id)
     guard p.identity != nil else { throw PaperError.invalidState }
-    return try Frame(Kind.challengeRequest.prefix + id + Data([p.role, op.rawValue]))
+    return try Frame(
+      Kind.challengeRequest.prefix(environment) + id + Data([p.role, op.rawValue]),
+      environment: environment)
   }
 
   public func sign(_ request: Frame, challenge: Frame, note: Frame? = nil) throws -> Frame {
-    guard request.kind == .challengeRequest, challenge.kind == .challenge,
+    guard request.environment == environment, challenge.environment == environment,
+      request.kind == .challengeRequest, challenge.kind == .challenge,
       let id = request.friendshipID,
       let op = RelayOperation(rawValue: request.bytes[22])
     else { throw PaperError.malformed }
@@ -107,14 +111,15 @@ extension PaperClient {
   private func signedRequest(_ request: Frame, _ challenge: Frame, _ body: Data, _ p: Pair) throws
     -> Frame
   {
-    let header = Kind.request.prefix + request.bytes.part(5, 23) + challenge.bytes
+    let header = Kind.request.prefix(environment) + request.bytes.part(5, 23) + challenge.bytes
     return try p.local.signed(header + integer(UInt16(body.count)) + body)
   }
 
   public func sign(
     _ request: Frame, challenge: Frame, direction: UInt8, messageID: Data, digest: Data
   ) throws -> Frame {
-    guard request.kind == .challengeRequest,
+    guard request.environment == environment, challenge.environment == environment,
+      request.kind == .challengeRequest,
       request.bytes[22] == RelayOperation.acknowledge.rawValue,
       let id = request.friendshipID, challenge.kind == .challenge, messageID.count == 16,
       digest.count == 32

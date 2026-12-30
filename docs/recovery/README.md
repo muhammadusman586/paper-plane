@@ -1,9 +1,16 @@
 # Paper Plane · Recovery and retries
 
-Choose a 390 px preview to open the 1280 px picture. These are offscreen AppKit views with sample text. The old storage error is shown as it appeared when opening Add Friend.
+Choose a 390 px preview to open the 1280 px picture. These are offscreen AppKit views with sample text. The first row shows the previous message in Add Friend.
+
+If the Mac asks for permission after an update, choose **Always Allow** to let Paper Plane open its keys. If you deny or cancel, Paper Plane stops asking. **Try again** makes one new attempt. **Not now** closes the window. Reopen it from Add Friend. If the keys are locked, Paper Plane checks only the lock status and tries again automatically when you unlock your Mac. None of these messages offers Start over or erases notes.
 
 | Screen                       | Light                                                                                                    | Dark                                                                                                  |
 | ---------------------------- | -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| Before permission changes    | [![Before permission changes light](before-access-light-390.png)](before-access-light-1280.png)          | [![Before permission changes dark](before-access-dark-390.png)](before-access-dark-1280.png)          |
+| Access refused               | [![Access refused light](refused-light-390.png)](refused-light-1280.png)                                 | [![Access refused dark](refused-dark-390.png)](refused-dark-1280.png)                                 |
+| Question cancelled           | [![Question cancelled light](cancelled-light-390.png)](cancelled-light-1280.png)                         | [![Question cancelled dark](cancelled-dark-390.png)](cancelled-dark-1280.png)                         |
+| Keys locked                  | [![Keys locked light](locked-light-390.png)](locked-light-1280.png)                                      | [![Keys locked dark](locked-dark-390.png)](locked-dark-1280.png)                                      |
+| Access unavailable           | [![Access unavailable light](unavailable-light-390.png)](unavailable-light-1280.png)                     | [![Access unavailable dark](unavailable-dark-390.png)](unavailable-dark-1280.png)                     |
 | Missing data before          | [![Missing data before light](before-reset-light-390.png)](before-reset-light-1280.png)                  | [![Missing data before dark](before-reset-dark-390.png)](before-reset-dark-1280.png)                  |
 | Missing data after           | [![Missing data after light](start-over-light-390.png)](start-over-light-1280.png)                       | [![Missing data after dark](start-over-dark-390.png)](start-over-dark-1280.png)                       |
 | Connection error before      | [![Connection error before light](before-retry-light-390.png)](before-retry-light-1280.png)              | [![Connection error before dark](before-retry-dark-390.png)](before-retry-dark-1280.png)              |

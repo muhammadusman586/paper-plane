@@ -25,7 +25,7 @@ do {
     switch command {
     case "invite": try client.invite().write(to: invite, atomically: true, encoding: .utf8)
     case "claim": try client.join(String(contentsOf: invite, encoding: .utf8))
-    case "sync": try client.sync()
+    case "sync": try await client.sync()
     case "compare":
       guard case .compare(let hash) = try client.state().link else { throw PaperError.invalidState }
       try hash.write(to: comparison)

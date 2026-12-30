@@ -72,6 +72,7 @@ function local(ctx, setup) {
         return {
           columnNames: stmt.columns().map((c) => c.name),
           one: () => rows[0],
+          toArray: () => rows,
           next: () => ({ value: rows[0] }),
         };
       },
@@ -220,9 +221,41 @@ test("oldest by direction, acknowledgement and changed digest", (ctx) => {
   one[150] ^= 1;
   assert.equal(call(6, 0, one)[6], 1);
 });
-test("four per source and 128 global challenges", (ctx) => {
+test("challenge slots survive restart and return to the original source", (ctx) => {
+  const { p, run, storage, activate } = local(ctx);
+  activate();
+  const token = run(p.ask(7), now, "first");
+  for (let i = 0; i < 3; i++) run(p.ask(7), now, "first");
+  const reopened = new Store(storage);
+  const ask = (t = now) => reopened.handle(p.ask(7), "first", t);
+  assert.equal(ask()[6], 2);
+  assert.equal(reopened.handle(p.request(token, 7, 0), "second", now)[6], 4);
+  assert.equal(ask(now + 1)[4], 8);
+  assert.equal(ask(now + 1)[6], 2);
+  for (let i = 0; i < 3; i++) assert.equal(ask(now + 60)[4], 8);
+  assert.equal(ask(now + 60)[6], 2);
+});
+
+const reserved = (db) =>
+  db.prepare("SELECT reserved FROM usage WHERE id=1").get().reserved;
+test("delivery releases ciphertext and retention charges separately", (ctx) => {
+  const { p, db, store, activate, ok } = local(ctx);
+  const base = reserved(db);
+  activate();
+  const paired = reserved(db);
+  assert.equal(paired, base + 1536 + 128);
+  const note = p.note();
+  ok(6, 0, note);
+  assert.equal(reserved(db), paired + 128 + 512 + 1200);
+  ok(8, 1, join(u(0), note.slice(86, 102), hash(note)));
+  assert.equal(reserved(db), paired + 128 + 512);
+  store.sweep(now + week + 121);
+  assert.equal(reserved(db), base + 1536);
+});
+
+test("four per source and 1024 global challenges", (ctx) => {
   const { run, p } = local(ctx);
-  for (let i = 0; i < 128; i++)
+  for (let i = 0; i < 1024; i++)
     assert.equal(run(p.ask(5), now, String(i >> 2))[4], 8);
   assert.equal(run(p.ask(5), now, "extra")[6], 2);
   assert.equal(run(p.ask(5), now + 60)[4], 8);
@@ -347,7 +380,11 @@ test("storage failure rolls back consumption and queue writes together", (ctx) =
   db.exec(
     "CREATE TRIGGER fail BEFORE INSERT ON sends BEGIN SELECT RAISE(ABORT,'write failed'); END",
   );
+  const before = reserved(db);
   assert.throws(() => run(upload), /write failed/);
+  assert.equal(reserved(db), before);
+  for (let i = 0; i < 3; i++) assert.equal(run(p.ask(7))[4], 8);
+  assert.equal(run(p.ask(7))[6], 2);
   assert.equal(db.prepare("SELECT count(*) n FROM notes").get().n, 0);
   db.exec("DROP TRIGGER fail");
   assert.equal(run(upload)[6], 0);
@@ -454,9 +491,11 @@ test("legacy tombstones get one deadline across restarts", (ctx) => {
   assert.ok(
     due >= before + week && due <= Math.floor(Date.now() / 1000) + week,
   );
+  assert.equal(reserved(db), 65536 + 2 * 1536);
   const reopened = new Store(storage);
   assert.equal(reopened.next(), due);
   reopened.sweep(due);
+  assert.equal(reserved(db), 65536 + 1536);
   assert.equal(routeCount(db), 1);
   assert.equal(db.prepare("SELECT state FROM routes").get().state, 3);
 });
@@ -471,4 +510,154 @@ test("unacknowledged frames rotate without deletion", (ctx) => {
   for (const expected of [first, second, first])
     assert.ok(same(call(7, 1).slice(9), expected));
   assert.equal(db.prepare("SELECT count(frame) n FROM notes").get().n, 2);
+});
+
+test("two idle Macs stay below 40 percent of each free daily quota", async (ctx) => {
+  const dir = mkdtempSync(tmpdir() + "/meter-");
+  const worker = await start(0, dir, "test/meter.ts");
+  ctx.after(async () => {
+    await worker.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const p = pair();
+  const counts = { requests: 0, rowsRead: 0, rowsWritten: 0, alarms: 0 };
+  const post = async (body) => {
+    const r = await fetch(worker.url, {
+      method: "POST",
+      headers: { "content-type": "application/octet-stream" },
+      body,
+    });
+    assert.equal(r.status, 200);
+    counts.requests++;
+    for (const k of ["rowsRead", "rowsWritten", "alarms"]) {
+      assert.ok(r.headers.has(k));
+      counts[k] += Number(r.headers.get(k));
+    }
+    return new Uint8Array(await r.arrayBuffer());
+  };
+  const send = async (op, role, body, status = 0) => {
+    const nonce = await post(p.ask(op, role));
+    assert.equal(nonce[4], 8);
+    assert.equal((await post(p.request(nonce, op, role, body)))[6], status);
+  };
+  await send(1, 0, p.reg);
+  assert.equal(counts.alarms, 1);
+  await send(2, 1, p.claim);
+  await send(3, 0, p.confirm);
+  for (const role of [0, 1]) await send(4, role, p.approve(role));
+  for (const key of Object.keys(counts)) counts[key] = 0;
+  await send(7, 0, u(), 4);
+  ctx.diagnostic("single idle poll " + JSON.stringify(counts));
+  assert.equal(counts.alarms, 0);
+  assert.equal(counts.requests, 2);
+  assert.ok(counts.rowsWritten >= 2 && counts.rowsRead > 0);
+  const emptyReads = counts.rowsRead;
+  for (const key of Object.keys(counts)) counts[key] = 0;
+  const seeded = await fetch(worker.url, {
+    method: "POST",
+    headers: { "content-type": "application/octet-stream" },
+    body: u(0),
+  });
+  assert.equal(await seeded.text(), "1400");
+  await send(7, 0, u(), 4);
+  ctx.diagnostic(
+    "single idle poll with 1400 kept notes " + JSON.stringify(counts),
+  );
+  assert.ok(counts.rowsRead <= emptyReads + 4);
+  for (const key of Object.keys(counts)) counts[key] = 0;
+  const first = await post(p.ask(7, 0));
+  const second = await post(p.ask(7, 1));
+  assert.equal((await post(p.request(first, 7, 0)))[6], 4);
+  assert.equal((await post(p.request(second, 7, 1)))[6], 4);
+  ctx.diagnostic("overlapping pair " + JSON.stringify(counts));
+  const rounds = Math.ceil(86400 / 14);
+  const alarms = 1440;
+  const daily = {
+    worker: rounds * counts.requests,
+    object: rounds * counts.requests + alarms,
+    writes: rounds * (counts.rowsWritten + counts.alarms) + alarms,
+    reads: rounds * (counts.rowsRead + counts.requests) + alarms * 100,
+  };
+  ctx.diagnostic("daily budget " + JSON.stringify(daily));
+  assert.equal(counts.alarms, 0);
+  assert.equal(counts.requests, 4);
+  assert.ok(daily.worker < 40000 && daily.object < 40000);
+  assert.ok(daily.writes < 40000);
+  assert.ok(daily.reads < 2000000);
+});
+
+test("edge isolates environments and limits callers despite forged forwarding headers", async (ctx) => {
+  const dir = mkdtempSync(tmpdir() + "/edge-");
+  const worker = await start(0, dir, "test/edge.ts");
+  ctx.after(async () => {
+    await worker.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const p = pair();
+  const ask = async (source, env = 1) => {
+    const body = p.ask(7);
+    body[3] = env;
+    const r = await fetch(worker.url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "test-caller": source,
+        "x-forwarded-for": crypto.randomUUID(),
+        "cf-connecting-ip": "192.0.2.100",
+        "x-paper-source": crypto.randomUUID(),
+      },
+      body,
+    });
+    if (r.status !== 200) return r.status;
+    const data = new Uint8Array(await r.arrayBuffer());
+    assert.equal(data[3], 1);
+    return data[4] === 8 ? 8 : data[6];
+  };
+  assert.equal(await ask("192.0.2.3", 0), 400);
+  assert.equal(await ask("bogus"), 400);
+  for (let i = 0; i < 4; i++) assert.equal(await ask("192.0.2.3"), 8);
+  assert.equal(await ask("192.0.2.3"), 2);
+  assert.equal(await ask("192.0.2.4"), 8);
+  for (let i = 0; i < 4; i++) assert.equal(await ask("2001:db8::" + i), 8);
+  assert.equal(await ask("2001:0db8:0:0::f"), 2);
+  assert.equal(await ask("2001:db8:0:1::1"), 8);
+});
+
+test("loopback ignores caller headers and refuses hosted frames", async (ctx) => {
+  const dir = mkdtempSync(tmpdir() + "/loopback-");
+  const worker = await start(0, dir);
+  ctx.after(async () => {
+    await worker.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const p = pair();
+  const ask = async (i, environment = 0) => {
+    const body = p.ask(7, i % 2);
+    body[3] = environment;
+    const r = await fetch(worker.url, {
+      method: "POST",
+      body,
+      headers: {
+        "content-type": "application/octet-stream",
+        "cf-connecting-ip": "192.0.2." + i,
+        "x-paper-source": crypto.randomUUID(),
+      },
+    });
+    if (r.status !== 200) return r.status;
+    const data = new Uint8Array(await r.arrayBuffer());
+    return data[4] === 8 ? 8 : data[6];
+  };
+  assert.equal(await ask(1, 1), 400);
+  for (let i = 1; i <= 4; i++) assert.equal(await ask(i), 8);
+  assert.equal(await ask(5), 2);
+});
+
+test("hosted parsing refuses local signed requests and nested challenges", () => {
+  const { ask, request } = pair();
+  const challenge = join(prefix(8), random(32), seconds(now + 60));
+  const data = request(challenge, 7);
+  assert.throws(() => parse(data, 9, 1));
+  data[3] = 1;
+  assert.throws(() => parse(data, 9, 1));
+  assert.throws(() => parse(ask(7), 7, 1));
 });
