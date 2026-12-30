@@ -2,13 +2,13 @@ import { DurableObject } from "cloudflare:workers";
 import { RelayService } from "../src/index.ts";
 export { default } from "../src/index.ts";
 
-export class Relay extends DurableObject {
+export class Relay extends DurableObject<unknown> {
   private service: RelayService;
-  private cursors: SqlStorageCursor[];
+  private cursors: ReturnType<SqlStorage["exec"]>[];
   private alarms: { count: number };
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx, env);
-    const cursors: SqlStorageCursor[] = [];
+    const cursors: ReturnType<SqlStorage["exec"]>[] = [];
     const alarms = { count: 0 };
     const storage = ctx.storage;
     const measured = {

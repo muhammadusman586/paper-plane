@@ -502,20 +502,36 @@ test("two idle Macs stay below 40 percent of each free daily quota", async (ctx)
     assert.equal((await post(p.request(nonce, op, role, body)))[6], status);
   };
   await send(1, 0, p.reg);
+  assert.equal(counts.alarms, 1);
   await send(2, 1, p.claim);
   await send(3, 0, p.confirm);
   for (const role of [0, 1]) await send(4, role, p.approve(role));
   for (const key of Object.keys(counts)) counts[key] = 0;
   await send(7, 0, u(), 4);
-  ctx.diagnostic(JSON.stringify(counts));
-  const polls = 2 * Math.ceil(86400 / 14);
-  const alarms = 1440;
+  ctx.diagnostic("single idle poll " + JSON.stringify(counts));
+  assert.equal(counts.alarms, 0);
   assert.equal(counts.requests, 2);
   assert.ok(counts.rowsWritten >= 2 && counts.rowsRead > 0);
-  assert.ok(polls * counts.requests + alarms < 40000);
-  assert.ok(polls * (counts.rowsWritten + counts.alarms) + alarms < 40000);
-  assert.ok(polls * counts.rowsRead + alarms * 100 < 2000000);
+  for (const key of Object.keys(counts)) counts[key] = 0;
+  const first = await post(p.ask(7, 0));
+  const second = await post(p.ask(7, 1));
+  assert.equal((await post(p.request(first, 7, 0)))[6], 4);
+  assert.equal((await post(p.request(second, 7, 1)))[6], 4);
+  ctx.diagnostic("overlapping pair " + JSON.stringify(counts));
+  const rounds = Math.ceil(86400 / 14);
+  const alarms = 1440;
+  const daily = {
+    worker: rounds * counts.requests,
+    object: rounds * counts.requests + alarms,
+    writes: rounds * (counts.rowsWritten + counts.alarms) + alarms,
+    reads: rounds * (counts.rowsRead + counts.requests) + alarms * 100,
+  };
+  ctx.diagnostic("daily budget " + JSON.stringify(daily));
   assert.equal(counts.alarms, 0);
+  assert.equal(counts.requests, 4);
+  assert.ok(daily.worker < 40000 && daily.object < 40000);
+  assert.ok(daily.writes < 40000);
+  assert.ok(daily.reads < 2000000);
 });
 
 test("edge isolates environments and limits callers despite forged forwarding headers", async (ctx) => {
