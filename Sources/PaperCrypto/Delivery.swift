@@ -217,19 +217,7 @@ public final class Delivery {
         if pair.phase == .active {
           try await transfer(id)
         } else {
-          try await attempt(\.syncRetry) {
-            if pair.phase == .burned {
-              if let bytes = pair.revocation {
-                do {
-                  _ = try result(
-                    await exchange(Frame(bytes, environment: client.environment)), .revoke)
-                } catch RelayFailure.rejected {}
-              }
-              try journal.remove(id)
-            } else {
-              try await pairStep(pair)
-            }
-          }
+          try await attempt(.pair(pair))
         }
       }
       try await retryRemoval()
@@ -259,14 +247,79 @@ public final class Delivery {
     }
   }
 
+  private enum Operation {
+    case pair(Pair)
+    case send(Data, Letter)
+    case fetch(Data)
+    case acknowledge(Data, Letter)
+
+    var retry: WritableKeyPath<Ledger, Retry?> {
+      switch self {
+      case .pair, .fetch: \.syncRetry
+      case .send: \.sendRetry
+      case .acknowledge: \.ackRetry
+      }
+    }
+  }
+
+  private func perform(_ operation: Operation, isolation: isolated (any Actor)?) async throws {
+    switch operation {
+    case .pair(let pair):
+      let id = pair.id
+      if pair.phase == .burned {
+        if let bytes = pair.revocation {
+          do {
+            _ = try result(
+              await exchange(Frame(bytes, environment: client.environment)), .revoke)
+          } catch RelayFailure.rejected {}
+        }
+        try journal.remove(id)
+      } else {
+        try await pairStep(pair)
+      }
+    case .send(let id, let outgoing):
+      try await request(.enqueue, id, letter: outgoing)
+      try journal.update { state in
+        guard
+          let i = state.letters.firstIndex(where: {
+            $0.id == outgoing.id && $0.direction == outgoing.direction && $0.stage == .queued
+          })
+        else { return }
+        state.letters[i].frame = nil
+        state.letters[i].stage = .sent
+      }
+    case .fetch(let id):
+      let response: Frame
+      do { response = try await request(.fetch, id) } catch RelayFailure.rejected {
+        if journal.ledger.suspended { throw RelayFailure.rejected }
+        do { response = try await request(.fetch, id) } catch RelayFailure.rejected {
+          try journal.update { $0.suspended = true }
+          throw RelayFailure.rejected
+        }
+      }
+      if response.bytes[6] != 4 {
+        let frame = try Frame(Data(response.bytes.dropFirst(9)), environment: client.environment)
+        let discard = try client.authenticatedText(frame, from: id) == nil
+        guard try friend(allowSuspended: true) == id else { throw PaperError.invalidState }
+        let d = frame.bytes
+        try journal.record(
+          friend: id, direction: d[21], id: d.part(86, 102), frame: d, expires: d.number(110),
+          discard: discard)
+      }
+      if journal.ledger.suspended { try journal.update { $0.suspended = false } }
+    case .acknowledge(let id, let ack):
+      try await acknowledge(ack, id)
+    }
+  }
+
   private func attempt(
-    _ path: WritableKeyPath<Ledger, Retry?>, isolation: isolated (any Actor)? = #isolation,
-    _ work: () async throws -> Void
+    _ operation: Operation, isolation: isolated (any Actor)? = #isolation
   ) async throws {
+    let path = operation.retry
     let previous = journal.ledger[keyPath: path]
     guard (previous?.at ?? 0) <= clock() else { return }
     do {
-      try await work()
+      try await perform(operation, isolation: isolation)
     } catch let error as KeyAccessError {
       throw error
     } catch is CancellationError { throw CancellationError() } catch let error as PaperError
@@ -362,36 +415,10 @@ public final class Delivery {
       if let outgoing = journal.ledger.letters.first(where: {
         $0.stage == .queued && !$0.ahead(of: now)
       }) {
-        try await attempt(\.sendRetry) {
-          try await request(.enqueue, id, letter: outgoing)
-          try journal.update { state in
-            guard let i = state.letters.firstIndex(of: outgoing) else { throw PaperError.storage }
-            state.letters[i].frame = nil
-            state.letters[i].stage = .sent
-          }
-        }
+        try await attempt(.send(id, outgoing))
       }
     }
-    try await attempt(\.syncRetry) {
-      let response: Frame
-      do { response = try await request(.fetch, id) } catch RelayFailure.rejected {
-        if journal.ledger.suspended { throw RelayFailure.rejected }
-        do { response = try await request(.fetch, id) } catch RelayFailure.rejected {
-          try journal.update { $0.suspended = true }
-          throw RelayFailure.rejected
-        }
-      }
-      if response.bytes[6] != 4 {
-        let frame = try Frame(Data(response.bytes.dropFirst(9)), environment: client.environment)
-        let discard = try client.authenticatedText(frame, from: id) == nil
-        guard try friend(allowSuspended: true) == id else { throw PaperError.invalidState }
-        let d = frame.bytes
-        try journal.record(
-          friend: id, direction: d[21], id: d.part(86, 102), frame: d, expires: d.number(110),
-          discard: discard)
-      }
-      if journal.ledger.suspended { try journal.update { $0.suspended = false } }
-    }
+    try await attempt(.fetch(id))
     if !journal.ledger.suspended { try await pendingAcknowledgement(id) }
   }
 
@@ -399,7 +426,7 @@ public final class Delivery {
     async throws
   {
     if let ack = journal.ledger.letters.first(where: { $0.acknowledge }) {
-      try await attempt(\.ackRetry) { try await acknowledge(ack, id) }
+      try await attempt(.acknowledge(id, ack))
     }
   }
 

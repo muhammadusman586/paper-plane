@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import os
 
 @testable import PaperCrypto
 @testable import PaperPlane
@@ -65,4 +66,78 @@ import Testing
   #expect(cancel.duration(to: .now) < .milliseconds(500))
   try await Task.sleep(for: .milliseconds(2400))
   #expect(try await probe("/cancelled") == "true")
+}
+
+private final class SlowVault: KeyStorage, Sendable {
+  struct State {
+    var marker: Data?
+    var slow = false
+    var writing = false
+  }
+  let state = OSAllocatedUnfairLock(initialState: State())
+  let started = AsyncStream<Bool>.makeStream()
+  struct Overlap: Error {}
+  func load(_ id: Data) throws -> Data? {
+    try state.withLock {
+      if $0.writing { throw Overlap() }
+      return $0.marker
+    }
+  }
+  func save(_ value: Data, for id: Data) {
+    let slow = state.withLock {
+      $0.writing = true
+      return $0.slow
+    }
+    if slow {
+      started.continuation.yield(true)
+      Thread.sleep(forTimeInterval: 0.08)
+    }
+    state.withLock {
+      $0.writing = false
+      $0.marker = value
+    }
+  }
+  func remove(_ id: Data) { state.withLock { $0.marker = nil } }
+}
+
+@Test(.timeLimit(.minutes(1))) func mailboxSerializesSlowCommits() async throws {
+  guard let address = ProcessInfo.processInfo.environment["PAPER_TEST_RELAY"] else { return }
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let keys = SlowVault()
+  let a = Mailbox(directory: root, trial: true, address: address, vault: keys)
+  let b = Mailbox(directory: root.appendingPathComponent("other"), trial: true, address: address)
+  _ = try await a.load()
+  _ = try await b.load()
+  _ = try await a.change(.invite)
+  guard case .invited(let invite) = try await a.sync().link else { throw PaperError.invalidState }
+  _ = try await b.change(.join(invite))
+  _ = try await b.sync()
+  guard case .compare(let hash) = try await a.sync().link else { throw PaperError.invalidState }
+  _ = try await b.sync()
+  _ = try await a.change(.approve(hash))
+  _ = try await b.change(.approve(hash))
+  _ = try await b.sync()
+  _ = try await a.sync()
+  _ = try await b.sync()
+  try await a.send("fixture")
+  var writes = keys.started.stream.makeAsyncIterator()
+  for _ in 0..<4 {
+    keys.state.withLock { $0.slow = true }
+    let sync = Task {
+      defer { keys.started.continuation.yield(false) }
+      return try await a.sync()
+    }
+    try #require(await writes.next() == true)
+    keys.state.withLock { $0.slow = false }
+    let state = try await a.load()
+    #expect(state.link == .active)
+    try await a.send("another")
+    _ = try await a.change(.quiet(.max))
+    _ = try await a.change(.quiet(nil))
+    _ = try await sync.value
+    #expect(await writes.next() == false)
+  }
+  let reopened = try await a.change(.retry)
+  #expect(reopened.link == .active && reopened.waiting && reopened.quietUntil == nil)
 }

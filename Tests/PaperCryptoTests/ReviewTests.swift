@@ -12,6 +12,7 @@ private final class Exchange {
   var calls: [RelayOperation] = []
   var notes: [Frame] = []
   var malformed = false
+  var duringUpload: (() throws -> Void)?
   init() throws {
     let pair = try Friends()
     friends = pair
@@ -29,6 +30,7 @@ private final class Exchange {
         frame.kind == .revocation
         ? .revoke : try #require(RelayOperation(rawValue: frame.bytes[22]))
       calls.append(op)
+      if op == .enqueue { try duringUpload?() }
       if let code = replies[op]?.first {
         replies[op]?.removeFirst()
         return try .result(op, status: code)
@@ -383,4 +385,17 @@ private final class Exchange {
   e.replies[.enqueue] = [1]
   try await e.delivery.sync()
   #expect(try e.delivery.state().landing != nil)
+}
+
+@Test(arguments: [604800, 604921]) func expiredDuringUpload(seconds: UInt64) async throws {
+  let e = try Exchange()
+  try e.delivery.send("fixture")
+  e.duringUpload = { [unowned e] in
+    e.now += seconds
+    _ = try e.delivery.state()
+  }
+  try await e.delivery.sync()
+  let state = try e.delivery.state()
+  #expect(state.link == .active && !state.waiting && !state.sent)
+  #expect(e.calls.contains(.fetch))
 }
