@@ -68,8 +68,29 @@ func save(_ image: CGImage, _ file: URL) {
   guard CGImageDestinationFinalize(output) else { fatalError("Could not save \(file.path)") }
 }
 
+func preview(_ icon: CGImage) -> CGImage {
+  let c = CGContext(
+    data: nil, width: 800, height: 330, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+  c.interpolationQuality = .none
+  for (y, back) in [(165, 0xf0f0f2), (0, 0x1e1f22)] {
+    c.setFillColor(color(back))
+    c.fill(CGRect(x: 0, y: y, width: 800, height: 165))
+    var x = 20
+    for (size, shown) in [(128, 128), (64, 64), (32, 32), (16, 16), (32, 144), (16, 144)] {
+      let image = shrink(size < 128 ? small : icon, to: size)
+      c.draw(image, in: CGRect(x: x, y: y + (165 - shown) / 2, width: shown, height: shown))
+      x += shown + 34
+    }
+  }
+  return c.makeImage()!
+}
+
 let folder = URL(fileURLWithPath: CommandLine.arguments[1])
-try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+let pictures = URL(fileURLWithPath: CommandLine.arguments[2])
+for place in [folder, pictures] {
+  try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+}
 let large = icon(length: 650, angle: 0.36, bank: -0.08)
 let small = icon(length: 720, angle: 0.4, bank: -0.22)
 for points in [16, 32, 128, 256, 512] {
@@ -79,3 +100,5 @@ for points in [16, 32, 128, 256, 512] {
       shrink(points < 128 ? small : large, to: points * scale), folder.appendingPathComponent(name))
   }
 }
+save(shrink(large, to: 512), pictures.appendingPathComponent("large.png"))
+save(preview(large), pictures.appendingPathComponent("sizes.png"))
