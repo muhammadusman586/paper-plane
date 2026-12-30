@@ -4,6 +4,7 @@ enum RelayFailure: Error { case offline, full, rejected }
 
 final class Relay: NSObject, URLSessionDataDelegate, @unchecked Sendable {
   private let address: URL
+  var environment: UInt8 { address.scheme == "https" ? 1 : 0 }
   private let done = DispatchSemaphore(value: 0)
   private var bytes = Data()
   private var ok = false
@@ -45,7 +46,7 @@ final class Relay: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     session.dataTask(with: request).resume()
     done.wait()
     guard ok else { throw RelayFailure.offline }
-    return try Frame(bytes)
+    return try Frame(bytes, environment: frame.environment)
   }
 
   func urlSession(

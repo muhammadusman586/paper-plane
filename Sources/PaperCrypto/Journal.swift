@@ -122,7 +122,7 @@ private struct Marker: Codable {
 
 final class Journal: KeyStorage, Inbox {
   private let vault: KeyStorage
-  private let slot = Data("delivery.v1".utf8)
+  private let slot: Data
   private var db: OpaquePointer?
   private let clock: () -> UInt64
   private var marker: Marker?
@@ -130,10 +130,14 @@ final class Journal: KeyStorage, Inbox {
   private var ready = false
   private var damaged = false
 
-  init(_ directory: URL, vault: KeyStorage, startOver: Bool = false, clock: @escaping () -> UInt64)
+  init(
+    _ directory: URL, vault: KeyStorage, environment: UInt8 = 0, startOver: Bool = false,
+    clock: @escaping () -> UInt64
+  )
     throws
   {
     self.clock = clock
+    slot = Data((environment == 0 ? "delivery.v1" : "delivery.hosted.v1").utf8)
     self.vault = vault
     var root = directory
     try FileManager.default.createDirectory(

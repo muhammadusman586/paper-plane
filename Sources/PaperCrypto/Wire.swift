@@ -31,7 +31,8 @@ public enum Kind: UInt8, Sendable {
   case claim, confirmation
   case approval = 5
   case note, challengeRequest, challenge, request, revocation, result
-  var prefix: Data { Data([80, 80, 1, 0, rawValue]) }
+  var prefix: Data { prefix(0) }
+  func prefix(_ environment: UInt8) -> Data { Data([80, 80, 1, environment, rawValue]) }
 }
 
 public enum RelayOperation: UInt8, Sendable {
@@ -53,10 +54,13 @@ public struct Frame: Sendable, Equatable {
   public let bytes: Data
   public let kind: Kind
 
-  public init(_ raw: Data) throws {
+  var environment: UInt8 { bytes[3] }
+  public init(_ raw: Data, environment: UInt8 = 0) throws {
     guard (5...4096).contains(raw.count) else { throw PaperError.malformed }
     let d = Data(raw)
-    guard let k = Kind(rawValue: d[4]), d.prefix(5) == k.prefix else { throw PaperError.malformed }
+    guard let k = Kind(rawValue: d[4]), environment < 2, d.prefix(5) == k.prefix(environment) else {
+      throw PaperError.malformed
+    }
     bytes = d
     kind = k
     switch k {
@@ -85,17 +89,17 @@ public struct Frame: Sendable, Equatable {
         return
       }
       try requireWire(d.count == 134 + op.length && d.number(68, 2) == UInt64(op.length))
-      try Self.nested(d.part(23, 68), .challenge)
+      try Self.nested(d.part(23, 68), .challenge, environment)
       let body = d.part(70, d.count - 64)
       switch op {
       case .register:
         try Self.registration(body)
         try requireWire(body.part(16, 32) == d.part(5, 21))
       case .claim, .confirm:
-        try Self.nested(body, op == .claim ? .claim : .confirmation)
+        try Self.nested(body, op == .claim ? .claim : .confirmation, environment)
         try requireWire(body.part(21, 37) == d.part(5, 21))
       case .approve, .enqueue:
-        try Self.nested(body, op == .approve ? .approval : .note)
+        try Self.nested(body, op == .approve ? .approval : .note, environment)
         try requireWire(body.part(5, 22) == d.part(5, 22))
       case .acknowledge: try requireWire(body[0] == 1 - d[21])
       default: break
@@ -105,18 +109,18 @@ public struct Frame: Sendable, Equatable {
         d.number(7, 2) == UInt64(d.count - 9)
       else { throw PaperError.malformed }
       if d[6] == 0 && op == .fetch {
-        try Self.nested(d.part(9, d.count), .note)
+        try Self.nested(d.part(9, d.count), .note, environment)
       } else if d[6] == 0 && op == .status {
-        try Self.status(d.part(9, d.count))
+        try Self.status(d.part(9, d.count), environment)
       } else {
         try requireWire(d.count == 9)
       }
     }
   }
 
-  static func nested(_ data: Data, _ type: Kind) throws {
-    try requireWire(data.prefix(5) == type.prefix)
-    _ = try Frame(data)
+  static func nested(_ data: Data, _ type: Kind, _ environment: UInt8) throws {
+    try requireWire(data.prefix(5) == type.prefix(environment))
+    _ = try Frame(data, environment: environment)
   }
 
   static func registration(_ data: Data) throws {
@@ -126,7 +130,7 @@ public struct Frame: Sendable, Equatable {
     try requireWire(end > start && end - start == 600)
   }
 
-  static func status(_ data: Data) throws {
+  static func status(_ data: Data, _ environment: UInt8) throws {
     try requireWire(data.count == 873 && data[0] <= 4)
     let state = data[0]
     let i = data.part(1, 113)
@@ -146,27 +150,27 @@ public struct Frame: Sendable, Equatable {
     default: break
     }
     if flags[0] {
-      try nested(claim, .claim)
+      try nested(claim, .claim, environment)
       try requireWire(claim.part(5, 117) == i)
     }
     if flags[1] {
-      try nested(confirmation, .confirmation)
+      try nested(confirmation, .confirmation, environment)
       try requireWire(claim.part(5, 181) == confirmation.part(5, 181))
     }
     for (index, a) in approvals.enumerated() where flags[index + 2] {
-      try nested(a, .approval)
+      try nested(a, .approval, environment)
       try requireWire(a.part(5, 21) == i.part(16, 32) && a[21] == UInt8(index))
     }
   }
 
-  public init(invite: String) throws {
+  public init(invite: String, environment: UInt8 = 0) throws {
     try requireWire(invite.utf8.count == 199)
     let s =
       invite.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/") + "="
     guard let binary = Data(base64Encoded: s), binary.urlString == invite else {
       throw PaperError.malformed
     }
-    try self.init(binary)
+    try self.init(binary, environment: environment)
     try requireWire(kind == .invite)
   }
 

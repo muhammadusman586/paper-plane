@@ -7,7 +7,7 @@ extension PaperClient {
     try requireWire((1...604800).contains(lifetime) && now <= UInt64.max - lifetime)
     let p = try load(id)
     guard p.phase == .active, let remote = p.remote else { throw PaperError.invalidState }
-    let route = Kind.note.prefix + id + Data([p.role])
+    let route = Kind.note.prefix(environment) + id + Data([p.role])
     let pins = try p.local.keys.hash256 + remote.hash256
     let header = route + pins + randomBytes(.bits128) + integer(now) + integer(now + lifetime)
     let payload =
@@ -29,7 +29,7 @@ extension PaperClient {
   }
 
   func authenticatedText(_ note: Frame, from id: Data) throws -> String? {
-    guard note.kind == .note else { throw PaperError.malformed }
+    guard note.environment == environment, note.kind == .note else { throw PaperError.malformed }
     try note.current(clock())
     let d = note.bytes
     let p = try load(id)

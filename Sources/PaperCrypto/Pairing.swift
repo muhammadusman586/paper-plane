@@ -15,6 +15,8 @@ struct Pair: Codable {
   var approval: Data?
   var remote: Data?
   var revocation: Data?
+  var wireEnvironment: UInt8?
+  var environment: UInt8 { wireEnvironment ?? 0 }
 
   var id: Data { registration.part(16, 32) }
   var a: Data { registration.part(48, 112) }
@@ -39,7 +41,7 @@ struct Pair: Codable {
   var fingerprint: Data {
     get throws {
       guard let claim, let confirmation else { throw PaperError.invalidState }
-      let transcript = try Data([80, 80, 1, 0, 4]) + registration + b
+      let transcript = try Data([80, 80, 1, environment, 4]) + registration + b
       return (transcript + claim + confirmation).hash256
     }
   }
@@ -53,11 +55,14 @@ struct Pair: Codable {
 }
 
 public final class PaperClient {
+  let environment: UInt8
   let store: KeyStorage
   let inbox: Inbox
   let clock: () -> UInt64
 
-  public init(keys: KeyStorage, inbox: Inbox, clock: @escaping () -> UInt64) {
+  public init(keys: KeyStorage, inbox: Inbox, environment: UInt8 = 0, clock: @escaping () -> UInt64)
+  {
+    self.environment = environment
     store = keys
     self.inbox = inbox
     self.clock = clock
@@ -70,10 +75,14 @@ public final class PaperClient {
   func load(_ id: Data) throws -> Pair {
     guard id.count == 16, let data = try store.load(id) else { throw PaperError.invalidState }
     let p = try PropertyListDecoder().decode(Pair.self, from: data)
-    guard p.registration.count == 112, p.id == id, p.role < 2 else { throw PaperError.storage }
-    if let claim = p.claim { try Frame.nested(claim, .claim) }
-    if let confirmation = p.confirmation { try Frame.nested(confirmation, .confirmation) }
-    if let approval = p.approval { try Frame.nested(approval, .approval) }
+    guard p.environment == environment, p.registration.count == 112, p.id == id, p.role < 2 else {
+      throw PaperError.storage
+    }
+    if let claim = p.claim { try Frame.nested(claim, .claim, environment) }
+    if let confirmation = p.confirmation {
+      try Frame.nested(confirmation, .confirmation, environment)
+    }
+    if let approval = p.approval { try Frame.nested(approval, .approval, environment) }
     if p.phase == .active {
       guard p.remote?.count == 64, p.identity != nil else { throw PaperError.storage }
     } else if p.phase != .burned && p.phase != .revoked {
@@ -115,13 +124,18 @@ public final class PaperClient {
     let dates = integer(now) + integer(now + 600)
     let i = try randomBytes(.bits128) + id + dates + identity.keys
     let secret = randomBytes()
-    let frame = try Frame(Kind.invite.prefix + i + secret)
-    try save(Pair(role: 0, identity: identity, registration: i, secret: secret, phase: .invited))
+    let frame = try Frame(Kind.invite.prefix(environment) + i + secret, environment: environment)
+    try save(
+      Pair(
+        role: 0, identity: identity, registration: i, secret: secret, phase: .invited,
+        wireEnvironment: environment))
     return frame
   }
 
   public func claim(_ invite: Frame) throws -> Frame {
-    guard invite.kind == .invite else { throw PaperError.malformed }
+    guard invite.environment == environment, invite.kind == .invite else {
+      throw PaperError.malformed
+    }
     try invite.current(clock())
     let d = invite.bytes
     let id = d.part(21, 37)
@@ -130,18 +144,18 @@ public final class PaperClient {
     let challenge = randomBytes()
     let i = d.part(5, 117)
     let secret = d.part(117, 149)
-    let header = try Kind.claim.prefix + i + identity.keys + Data([1])
+    let header = try Kind.claim.prefix(environment) + i + identity.keys + Data([1])
     let a = i.part(48, 112)
     let claim = try identity.seal(challenge, header: header, peer: a, secret: secret)
     try save(
       Pair(
         role: 1, identity: identity, registration: i, secret: secret, phase: .claimed,
-        challenge: challenge, claim: claim.bytes, remote: a))
+        challenge: challenge, claim: claim.bytes, remote: a, wireEnvironment: environment))
     return claim
   }
 
   public func confirm(_ claim: Frame) throws -> Frame {
-    guard claim.kind == .claim else { throw PaperError.malformed }
+    guard claim.environment == environment, claim.kind == .claim else { throw PaperError.malformed }
     var p = try load(claim.bytes.part(21, 37))
     guard p.phase == .invited else { throw PaperError.invalidState }
     let b = claim.bytes.part(117, 181)
@@ -152,7 +166,7 @@ public final class PaperClient {
       try burn(p)
       throw PaperError.authentication
     }
-    let header = Kind.confirmation.prefix + claim.bytes.part(5, 181) + Data([0])
+    let header = Kind.confirmation.prefix(environment) + claim.bytes.part(5, 181) + Data([0])
     let confirmation = try p.local.seal(challenge, header: header, peer: b, secret: p.psk)
     p.claim = claim.bytes
     p.confirmation = confirmation.bytes
@@ -162,7 +176,9 @@ public final class PaperClient {
   }
 
   public func accept(_ confirmation: Frame) throws {
-    guard confirmation.kind == .confirmation else { throw PaperError.malformed }
+    guard confirmation.environment == environment, confirmation.kind == .confirmation else {
+      throw PaperError.malformed
+    }
     var p = try load(confirmation.bytes.part(21, 37))
     guard p.phase == .claimed else { throw PaperError.invalidState }
     guard confirmation.bytes.part(5, 181) == p.claim?.part(5, 181),
@@ -186,7 +202,8 @@ public final class PaperClient {
       try burn(p)
       throw PaperError.authentication
     }
-    let signed = try p.local.signed(Kind.approval.prefix + id + Data([p.role]) + fingerprint)
+    let signed = try p.local.signed(
+      Kind.approval.prefix(environment) + id + Data([p.role]) + fingerprint)
     p.approval = signed.bytes
     p.phase = .approved
     try save(p)
@@ -195,7 +212,7 @@ public final class PaperClient {
 
   public func activate(_ id: Data, status: Frame) throws {
     var p = try load(id)
-    guard p.phase == .approved, status.kind == .result,
+    guard p.phase == .approved, status.environment == environment, status.kind == .result,
       status.bytes[5] == RelayOperation.status.rawValue, status.bytes[6] == 0
     else { throw PaperError.invalidState }
     let d = status.bytes
@@ -210,7 +227,7 @@ public final class PaperClient {
       else { throw PaperError.authentication }
       let hash = try p.fingerprint
       for (role, start) in [646, 764].enumerated() {
-        let a = try Frame(d.part(start, start + 118))
+        let a = try Frame(d.part(start, start + 118), environment: environment)
         guard a.bytes.part(22, 54) == hash, role != Int(p.role) || a.bytes == p.approval else {
           throw PaperError.authentication
         }
@@ -229,7 +246,8 @@ public final class PaperClient {
     let p = try load(id)
     let data: Data?
     switch kind {
-    case .invite where p.phase == .invited: data = try Kind.invite.prefix + p.registration + p.psk
+    case .invite where p.phase == .invited:
+      data = try Kind.invite.prefix(environment) + p.registration + p.psk
     case .claim where p.role == 1: data = p.claim
     case .confirmation where p.role == 0: data = p.confirmation
     case .approval: data = p.approval
@@ -237,11 +255,11 @@ public final class PaperClient {
     default: throw PaperError.invalidState
     }
     guard let data else { throw PaperError.invalidState }
-    return try Frame(data)
+    return try Frame(data, environment: environment)
   }
 
   static func revocation(_ p: Pair) throws -> Frame {
-    try p.local.signed(Kind.revocation.prefix + p.id + Data([p.role]) + p.a + p.b)
+    try p.local.signed(Kind.revocation.prefix(p.environment) + p.id + Data([p.role]) + p.a + p.b)
   }
 
   public func revoke(_ id: Data) throws -> Frame {

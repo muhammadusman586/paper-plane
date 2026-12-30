@@ -32,9 +32,13 @@ public final class Delivery {
     clock: @escaping () -> UInt64 = { UInt64(Date().timeIntervalSince1970) }
   ) throws {
     self.clock = clock
-    post = try Relay(address).post
-    journal = try Journal(directory, vault: keys, startOver: startOver, clock: clock)
-    client = PaperClient(keys: journal, inbox: journal, clock: clock)
+    let relay = try Relay(address)
+    post = relay.post
+    journal = try Journal(
+      relay.environment == 0 ? directory : directory.appendingPathComponent("hosted-v1"),
+      vault: keys, environment: relay.environment, startOver: startOver, clock: clock)
+    client = PaperClient(
+      keys: journal, inbox: journal, environment: relay.environment, clock: clock)
     try cleanup()
   }
 
@@ -78,7 +82,7 @@ public final class Delivery {
   public func join(_ value: String) throws {
     try cleanup()
     guard journal.ledger.friend == nil else { throw PaperError.invalidState }
-    _ = try client.claim(Frame(invite: value))
+    _ = try client.claim(Frame(invite: value, environment: client.environment))
   }
 
   public func approve(_ fingerprint: Data) throws {
@@ -162,7 +166,7 @@ public final class Delivery {
       let frame = journal.ledger.letters.first(where: { $0.id == message && $0.stage == .shown })?
         .frame
     else { throw PaperError.invalidState }
-    return try client.decrypt(Frame(frame), from: id)
+    return try client.decrypt(Frame(frame, environment: client.environment), from: id)
   }
 
   public func dismiss(_ message: Data) throws {
@@ -186,7 +190,9 @@ public final class Delivery {
           try attempt(\.syncRetry) {
             if pair.phase == .burned {
               if let bytes = pair.revocation {
-                do { _ = try result(post(Frame(bytes)), .revoke) } catch RelayFailure.rejected {}
+                do {
+                  _ = try result(post(Frame(bytes, environment: client.environment)), .revoke)
+                } catch RelayFailure.rejected {}
               }
               try journal.remove(id)
             } else {
@@ -209,7 +215,7 @@ public final class Delivery {
     else { return }
     var retry: Retry?
     do {
-      _ = try result(post(Frame(removal.bytes)), .revoke)
+      _ = try result(post(Frame(removal.bytes, environment: client.environment)), .revoke)
     } catch {
       retry = Retry(removal.retry, full: (error as? RelayFailure) == .full, now: clock())
     }
@@ -241,7 +247,9 @@ public final class Delivery {
   }
 
   private func result(_ response: Frame, _ op: RelayOperation) throws -> Frame {
-    guard response.kind == .result, response.bytes[5] == op.rawValue else {
+    guard response.environment == client.environment, response.kind == .result,
+      response.bytes[5] == op.rawValue
+    else {
       throw PaperError.malformed
     }
     switch response.bytes[6] {
@@ -271,7 +279,9 @@ public final class Delivery {
         query, challenge: challenge, direction: letter.direction, messageID: letter.id,
         digest: letter.digest)
     } else {
-      signed = try client.sign(query, challenge: challenge, note: letter?.frame.map(Frame.init))
+      signed = try client.sign(
+        query, challenge: challenge,
+        note: letter?.frame.map { try Frame($0, environment: client.environment) })
     }
     return try result(post(signed), op)
   }
@@ -297,10 +307,10 @@ public final class Delivery {
       throw PaperError.authentication
     }
     if pair.phase == .invited && d[9] == 1 {
-      _ = try client.confirm(Frame(d.part(122, 384)))
+      _ = try client.confirm(Frame(d.part(122, 384), environment: client.environment))
       try request(.confirm, id)
     } else if pair.phase == .claimed && d[9] == 2 {
-      try client.accept(Frame(d.part(384, 646)))
+      try client.accept(Frame(d.part(384, 646), environment: client.environment))
     } else if pair.phase == .approved && d[9] == 3 {
       try client.activate(id, status: response)
     }
@@ -333,7 +343,7 @@ public final class Delivery {
         }
       }
       if response.bytes[6] != 4 {
-        let frame = try Frame(Data(response.bytes.dropFirst(9)))
+        let frame = try Frame(Data(response.bytes.dropFirst(9)), environment: client.environment)
         let discard = try client.authenticatedText(frame, from: id) == nil
         guard try friend(allowSuspended: true) == id else { throw PaperError.invalidState }
         let d = frame.bytes
