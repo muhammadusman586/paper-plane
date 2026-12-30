@@ -16,7 +16,7 @@ To make the zip for a friend, use Swift 6 and the address of the online relay.
 PAPER_RELAY_URL=https://relay.example.com:8443 ./build-app.sh
 ```
 
-This makes `dist/Paper-Plane-1.0.zip`. Both of you install that same zip. Without an address you get `dist/Paper-Plane-1.0-practice.zip`, which works on one Mac only. Do not send that one.
+This makes `dist/Paper-Plane-1.0.1.zip`. Both of you install that same zip. Without an address you get `dist/Paper-Plane-1.0.1-practice.zip`, which works on one Mac only. Do not send that one.
 
 ### Limits
 
