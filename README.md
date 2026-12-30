@@ -13,7 +13,7 @@ Each of you needs a Mac with macOS 14 or later, Apple silicon or Intel. The [ins
 To make the zip for a friend, use Swift 6 and the address of the online relay.
 
 ```sh
-PAPER_RELAY_URL=https://relay.example.com ./build-app.sh
+PAPER_RELAY_URL=https://relay.example.com:8443 ./build-app.sh
 ```
 
 This makes `dist/Paper-Plane-1.0.zip`. Both of you install that same zip. Without an address you get `dist/Paper-Plane-1.0-practice.zip`, which works on one Mac only. Do not send that one.
