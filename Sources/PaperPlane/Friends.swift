@@ -15,6 +15,10 @@ actor Mailbox {
   private let keys: KeyStorage
   private let address: String
   private var client: Delivery?
+  static func address(info: [String: Any], env: [String: String]) -> String {
+    if let value = info["PaperRelayURL"] { return value as? String ?? "" }
+    return env["PAPER_RELAY"] ?? "http://127.0.0.1:8787"
+  }
   init(directory: URL, trial: Bool, address: String) {
     self.directory = directory
     keys = trial ? MemoryKeys() : KeychainKeys()
@@ -97,7 +101,7 @@ actor Mailbox {
       ?? URL.applicationSupportDirectory.appendingPathComponent("Paper Plane")
     mailbox = Mailbox(
       directory: directory, trial: trial != nil,
-      address: env["PAPER_RELAY"] ?? "http://127.0.0.1:8787")
+      address: Mailbox.address(info: Bundle.main.infoDictionary ?? [:], env: env))
     view.action = { [weak self] in self?.primary() }
     view.alternate = { [weak self] in self?.secondary() }
   }

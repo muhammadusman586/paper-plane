@@ -475,3 +475,12 @@ import Testing
   await friends.changing?.value
   withExtendedLifetime(desktop) {}
 }
+
+@Test func packagedRelayWins() {
+  let override = ["PAPER_RELAY": "http://127.0.0.1:4000"]
+  let packaged = ["PaperRelayURL": "https://example.invalid"]
+  #expect(Mailbox.address(info: packaged, env: override) == "https://example.invalid")
+  #expect(Mailbox.address(info: [:], env: [:]) == "http://127.0.0.1:8787")
+  #expect(Mailbox.address(info: [:], env: override) == override["PAPER_RELAY"])
+  #expect(Mailbox.address(info: ["PaperRelayURL": 42], env: override).isEmpty)
+}

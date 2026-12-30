@@ -83,9 +83,19 @@ private func temporary(_ test: (URL) throws -> Void) throws {
   #expect(state.letters.isEmpty)
 }
 
-@Test func loopbackOnly() throws {
+@Test func relayOrigins() throws {
+  for good in [
+    "https://example.invalid", "https://relay.example.invalid:8443/", "http://127.0.0.1:8080",
+  ] {
+    _ = try Relay(good)
+  }
   for bad in [
-    "https://127.0.0.1:80", "http://localhost:8787", "http://127.0.0.1:80@invalid:80",
+    "https://", "https:///path", "https://user@example.invalid", "https://example.invalid?",
+    "https://example.invalid#fragment",
+    "https://example.invalid/path", "https://example.invalid:0", "https://example.invalid:65536",
+    "https://example.invalid:", "https://example.invalid/%2f",
+    "https://example.invalid\\@evil.invalid",
+    "http://example.invalid:80", "http://localhost:8787", "http://127.0.0.1:80@invalid:80",
     "http://127.0.0.1:80/path", "http://127.0.0.1:65536", "http://[::1]:8787",
   ] {
     #expect(throws: PaperError.malformed) { _ = try Relay(bad) }

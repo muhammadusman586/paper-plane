@@ -8,9 +8,21 @@ final class Relay: NSObject, URLSessionDataDelegate, @unchecked Sendable {
   private var bytes = Data()
   private var ok = false
   init(_ address: String) throws {
-    guard let url = URL(string: address), let port = url.port, (1...65535).contains(port),
-      address == "http://127.0.0.1:\(port)" || address == "http://127.0.0.1:\(port)/"
-    else { throw PaperError.malformed }
+    guard let url = URL(string: address, encodingInvalidCharacters: false) else {
+      throw PaperError.malformed
+    }
+    if url.scheme == "https" {
+      guard let host = url.host, !host.isEmpty, url.user == nil, url.password == nil,
+        url.query == nil, url.fragment == nil, !address.contains("%"),
+        (1...65535).contains(url.port ?? 443)
+      else { throw PaperError.malformed }
+      let origin = "https://" + host + (url.port.map { ":\($0)" } ?? "")
+      guard address == origin || address == origin + "/" else { throw PaperError.malformed }
+    } else {
+      guard let port = url.port, (1...65535).contains(port),
+        address == "http://127.0.0.1:\(port)" || address == "http://127.0.0.1:\(port)/"
+      else { throw PaperError.malformed }
+    }
     self.address = url
   }
 
