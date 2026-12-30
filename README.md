@@ -20,7 +20,7 @@ This makes `dist/Paper-Plane-1.0.zip`. Both of you install that same zip. Withou
 
 ### Limits
 
-- The online relay is not running yet, so two Macs cannot pair until it is. It is built for Cloudflare Workers and needs a Cloudflare account.
+- Notes travel through a small relay on Cloudflare’s free plan. It has room for about two pairs of friends, so share the zip privately. Anyone with the zip has the relay address.
 - Apple has not signed or checked the app, so macOS blocks it the first time. The guide shows how to open it.
 - Both people need the app, and it must be open to catch a plane.
 - Sent means the relay accepted the note. It does not mean your friend read it.
@@ -81,4 +81,4 @@ Use the plane in the menu bar or these shortcuts while Paper Plane is active.
 - ⌘N starts a blank note. Use ⌘B while it is empty to restore the previous draft.
 - ⌘Q quits and clears notes from memory.
 
-Reduce Motion skips the animation. Practice notes stay on this Mac in memory. Pairing outside the trial requires a signed build with Keychain access and a running local relay.
+Reduce Motion skips the animation. Practice notes stay on this Mac in memory. Pairing outside the trial needs a zip built with a relay address.
