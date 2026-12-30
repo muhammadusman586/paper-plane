@@ -517,3 +517,40 @@ test("two idle Macs stay below 40 percent of each free daily quota", async (ctx)
   assert.ok(polls * counts.rowsRead + alarms * 100 < 2000000);
   assert.equal(counts.alarms, 0);
 });
+
+test("edge isolates environments and limits callers despite forged forwarding headers", async (ctx) => {
+  const dir = mkdtempSync(tmpdir() + "/edge-");
+  const worker = await start(0, dir, "test/edge.ts");
+  ctx.after(async () => {
+    await worker.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const p = pair();
+  const ask = async (source, env = 1) => {
+    const body = p.ask(7);
+    body[3] = env;
+    const r = await fetch(worker.url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "test-caller": source,
+        "x-forwarded-for": crypto.randomUUID(),
+        "cf-connecting-ip": "192.0.2.100",
+        "x-paper-source": crypto.randomUUID(),
+      },
+      body,
+    });
+    if (r.status !== 200) return r.status;
+    const data = new Uint8Array(await r.arrayBuffer());
+    assert.equal(data[3], 1);
+    return data[4] === 8 ? 8 : data[6];
+  };
+  assert.equal(await ask("192.0.2.3", 0), 400);
+  assert.equal(await ask("bogus"), 400);
+  for (let i = 0; i < 4; i++) assert.equal(await ask("192.0.2.3"), 8);
+  assert.equal(await ask("192.0.2.3"), 2);
+  assert.equal(await ask("192.0.2.4"), 8);
+  for (let i = 0; i < 4; i++) assert.equal(await ask("2001:db8::" + i), 8);
+  assert.equal(await ask("2001:0db8:0:0::f"), 2);
+  assert.equal(await ask("2001:db8:0:1::1"), 8);
+});

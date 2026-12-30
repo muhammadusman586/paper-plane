@@ -39,6 +39,10 @@ export async function start(
             },
           },
           env: {
+            PAPER_ENV: {
+              type: "text",
+              value: entry === "test/edge.ts" ? "hosted" : "local",
+            },
             RELAY: {
               type: "durable-object",
               worker: "relay",

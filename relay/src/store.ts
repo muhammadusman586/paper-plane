@@ -43,7 +43,12 @@ const schema = [
 export class Store {
   private sql: SqlStorage;
   private storage: DurableObjectStorage;
-  constructor(storage: DurableObjectStorage) {
+  private environment: number;
+  private result(op: number, code = 0, body?: Uint8Array) {
+    return result(op, code, body, this.environment);
+  }
+  constructor(storage: DurableObjectStorage, environment = 0) {
+    this.environment = environment;
     this.storage = storage;
     this.sql = storage.sql;
     storage.transactionSync(() => {
@@ -133,13 +138,13 @@ export class Store {
     );
   }
   handle(d: Uint8Array, source: string, now: number) {
-    const type = parse(d);
+    const type = parse(d, d[4], this.environment);
     if (![7, 9, 10].includes(type)) throw new Error("Unexpected");
     const op = type === 10 ? 10 : d[22],
       role = d[21],
       f = d.slice(5, 21),
       body = d.slice(70, -64);
-    const reply = (code = 0) => result(op, code);
+    const reply = (code = 0) => this.result(op, code);
     this.storage.transactionSync(() => this.sweep(now));
     const route = this.route(f);
     if (type === 7)
@@ -152,7 +157,7 @@ export class Store {
           !this.room(256, op === 8 || op === 9)
         )
           return reply(2);
-        const token = challenge(now);
+        const token = challenge(now, this.environment);
         this.sql.exec(
           "INSERT INTO challenges VALUES(?,?,?,?)",
           token,
@@ -211,7 +216,7 @@ export class Store {
     now: number,
     current?: Route,
   ) {
-    const reply = (code = 0) => result(1, code);
+    const reply = (code = 0) => this.result(1, code);
     const key = body.slice(48);
     const expiry = time(body, 40);
     if (expiry <= now || time(body, 32) > now + 120) return reply(3);
@@ -234,7 +239,7 @@ export class Store {
     return reply();
   }
   private claim(f: Uint8Array, body: Uint8Array, now: number, r: Route) {
-    const reply = (code = 0) => result(2, code),
+    const reply = (code = 0) => this.result(2, code),
       key = body.slice(117, 181),
       a = bytes(r.a),
       reg = bytes(r.reg);
@@ -263,7 +268,7 @@ export class Store {
     op: number,
     role: number,
   ) {
-    const reply = (code = 0) => result(op, code),
+    const reply = (code = 0) => this.result(op, code),
       reg = bytes(r.reg),
       b = bytes(r.b);
     if (op === 9) {
@@ -280,7 +285,7 @@ export class Store {
     const claim = bytes(r.claim, 262),
       confirmation = bytes(r.confirmation, 262);
     if (op === 5)
-      return result(
+      return this.result(
         op,
         0,
         join(
@@ -308,7 +313,7 @@ export class Store {
       !r.confirmation ||
       !same(
         body.slice(22, 54),
-        hash(join(prefix(4), reg, b, claim, confirmation)),
+        hash(join(prefix(4, this.environment), reg, b, claim, confirmation)),
       )
     )
       return reply(1);
@@ -332,7 +337,7 @@ export class Store {
     key: Uint8Array,
     peer: Uint8Array,
   ) {
-    const reply = (code = 0) => result(op, code);
+    const reply = (code = 0) => this.result(op, code);
     if (op === 7) {
       const note = this.sql
         .exec<{ frame: ArrayBuffer; id: number }>(
@@ -346,7 +351,7 @@ export class Store {
         "UPDATE notes SET rowid=(SELECT max(rowid)+1 FROM notes) WHERE rowid=?",
         note.id,
       );
-      return result(op, 0, bytes(note.frame));
+      return this.result(op, 0, bytes(note.frame));
     }
     const direction = op === 6 ? role : body[0],
       m = op === 6 ? body.slice(86, 102) : body.slice(1, 17);
