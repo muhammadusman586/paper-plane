@@ -570,3 +570,42 @@ test("edge isolates environments and limits callers despite forged forwarding he
   assert.equal(await ask("2001:0db8:0:0::f"), 2);
   assert.equal(await ask("2001:db8:0:1::1"), 8);
 });
+
+test("loopback ignores caller headers and refuses hosted frames", async (ctx) => {
+  const dir = mkdtempSync(tmpdir() + "/loopback-");
+  const worker = await start(0, dir);
+  ctx.after(async () => {
+    await worker.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const p = pair();
+  const ask = async (i, environment = 0) => {
+    const body = p.ask(7, i % 2);
+    body[3] = environment;
+    const r = await fetch(worker.url, {
+      method: "POST",
+      body,
+      headers: {
+        "content-type": "application/octet-stream",
+        "cf-connecting-ip": "192.0.2." + i,
+        "x-paper-source": crypto.randomUUID(),
+      },
+    });
+    if (r.status !== 200) return r.status;
+    const data = new Uint8Array(await r.arrayBuffer());
+    return data[4] === 8 ? 8 : data[6];
+  };
+  assert.equal(await ask(1, 1), 400);
+  for (let i = 1; i <= 4; i++) assert.equal(await ask(i), 8);
+  assert.equal(await ask(5), 2);
+});
+
+test("hosted parsing refuses local signed requests and nested challenges", () => {
+  const { ask, request } = pair();
+  const challenge = join(prefix(8), random(32), seconds(now + 60));
+  const data = request(challenge, 7);
+  assert.throws(() => parse(data, 9, 1));
+  data[3] = 1;
+  assert.throws(() => parse(data, 9, 1));
+  assert.throws(() => parse(ask(7), 7, 1));
+});
