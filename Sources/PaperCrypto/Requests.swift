@@ -69,7 +69,7 @@ extension PaperClient {
       let id = request.friendshipID,
       let op = RelayOperation(rawValue: request.bytes[22])
     else { throw PaperError.malformed }
-    try challenge.current(clock())
+    try challenge.checkSigningTime(clock())
     let p = try load(id)
     guard p.role == request.bytes[21], p.identity != nil else { throw PaperError.invalidState }
     let body: Data
@@ -124,7 +124,7 @@ extension PaperClient {
       let expiry = try inbox.expiry(friend: id, direction: direction, id: messageID, digest: digest)
     else { throw PaperError.invalidState }
     let now = clock()
-    try challenge.current(now)
+    try challenge.checkSigningTime(now)
     guard now < expiry else { throw PaperError.expired }
     return try signedRequest(request, challenge, Data([direction]) + messageID + digest, p)
   }

@@ -39,7 +39,20 @@ import PaperCrypto
   @objc func tap(_ sender: NSButton) {
     if sender === primary { action?() } else { alternate?() }
   }
+  func offerReset() {
+    primary.keyEquivalent = ""
+    heading.stringValue = "Can’t open your notes"
+    detail.stringValue =
+      "Starting over clears saved notes and your connection on this Mac. You’ll need a new invite."
+    code.stringValue = ""
+    primary.title = "Start over"
+    secondary.title = "Not now"
+    primary.isHidden = false
+    secondary.isHidden = false
+  }
+
   func confirmRemoval(error: String?) {
+    primary.keyEquivalent = ""
     heading.stringValue = "Remove this friend?"
     detail.stringValue =
       error
@@ -51,14 +64,26 @@ import PaperCrypto
     secondary.isHidden = false
   }
 
-  func render(_ link: DeliveryState.Link, name: String, waiting: Bool, error: String? = nil) {
+  func render(
+    _ link: DeliveryState.Link, name: String, waiting: Bool, error: String? = nil,
+    removalPending: Bool = false, askFriendToRemove: Bool = false, confirmingReset: Bool = false
+  ) {
+    primary.keyEquivalent = link == .blocked ? "\r" : ""
+    primary.keyEquivalentModifierMask = []
     var title = name.isEmpty ? "Add a friend" : "\(name) · Add a friend"
     var text = "Make an invite or paste the one your friend sent you."
     var main = "Make invite"
     var other = "Paste invite"
     code.stringValue = ""
     switch link {
-    case .empty: break
+    case .empty:
+      if askFriendToRemove {
+        text =
+          "This Mac couldn’t close your old connection. Ask your old friend to remove you, then add a friend."
+      } else if removalPending {
+        text =
+          "You can add a friend now. We’ll keep trying to close the old connection for up to 7 days."
+      }
     case .invited:
       title = "Invite ready"
       text = "Send it privately to one friend. It works once and expires in 10 minutes."
@@ -82,10 +107,17 @@ import PaperCrypto
       main = "Approve"
       other = "Don’t match"
     case .blocked:
-      title = "Connection blocked"
-      text = "This friendship can’t send or receive notes."
-      main = "Reset"
-      other = ""
+      if confirmingReset {
+        title = "Reset this connection?"
+        text = "This will delete saved and waiting notes and end the friendship."
+        main = "Cancel"
+        other = "Reset"
+      } else {
+        title = "Connection paused"
+        text = "We’ll keep trying. You can still read saved notes."
+        main = "Close"
+        other = "Reset…"
+      }
     case .removing:
       title = "Connection closed"
       text = "Blocked on this Mac. We’ll keep trying to finish removal for up to 7 days."
@@ -95,7 +127,9 @@ import PaperCrypto
     }
     heading.stringValue = title
     detail.stringValue =
-      error ?? (waiting && link != .removing ? "Can’t connect right now. We’ll keep trying." : text)
+      error
+      ?? (waiting && link != .removing && link != .blocked
+        ? "Can’t connect right now. We’ll keep trying." : text)
     primary.title = main
     primary.isHidden = main.isEmpty
     secondary.title = other

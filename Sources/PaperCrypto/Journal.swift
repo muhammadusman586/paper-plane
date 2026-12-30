@@ -2,7 +2,7 @@ import Foundation
 import SQLite3
 
 struct Letter: Codable, Equatable {
-  enum Stage: String, Codable { case queued, sent, received, shown, opened, expired }
+  enum Stage: String, Codable { case queued, sent, received, shown, opened, expired, discarded }
   let direction: UInt8
   let id: Data
   let digest: Data
@@ -11,6 +11,11 @@ struct Letter: Codable, Equatable {
   var frame: Data?
   var stage: Stage
   var acknowledge: Bool
+  func ahead(of now: UInt64) -> Bool {
+    guard stage == .queued, let frame else { return false }
+    let created = frame.number(102)
+    return created > now && created - now > 120
+  }
   init(_ bytes: Data, sending: Bool, now: UInt64) {
     direction = bytes[21]
     id = bytes.part(86, 102)
@@ -23,6 +28,25 @@ struct Letter: Codable, Equatable {
   }
 }
 
+struct Retry: Codable, Equatable {
+  var at: UInt64
+  var delay: UInt64
+  init(at: UInt64, delay: UInt64) {
+    self.at = at
+    self.delay = delay
+  }
+  init(_ previous: Retry?, full: Bool, now: UInt64) {
+    delay = full ? 60 : min(60, max(2, (previous?.delay ?? 0) * 2))
+    at = now + delay
+  }
+}
+
+struct Removal: Codable, Equatable {
+  let bytes: Data
+  let deadline: UInt64
+  var retry: Retry?
+}
+
 struct Ledger: Codable, Equatable {
   var generation: UInt64 = 0
   var friend: Data?
@@ -30,10 +54,25 @@ struct Ledger: Codable, Equatable {
   var landings = [UInt64]()
   var blocked = [Data]()
   var revokeUntil: UInt64?
+  var removals: [Removal]?
+  var pending: [Removal] {
+    get { removals ?? [] }
+    set { removals = newValue.isEmpty ? nil : newValue }
+  }
+  var askFriendToRemove: Bool?
   var quietUntil: UInt64?
   var suspended = false
   var retryAt: UInt64 = 0
   var delay: UInt64 = 0
+  var syncRetry: Retry? {
+    get { retryAt == 0 ? nil : Retry(at: retryAt, delay: delay) }
+    set {
+      retryAt = newValue?.at ?? 0
+      delay = newValue?.delay ?? 0
+    }
+  }
+  var sendRetry: Retry?
+  var ackRetry: Retry?
 
   mutating func block(_ id: Data, until deadline: UInt64) {
     if !blocked.contains(id) { blocked.append(id) }
@@ -42,17 +81,36 @@ struct Ledger: Codable, Equatable {
     if revokeUntil == nil { revokeUntil = deadline }
     retryAt = 0
     delay = 0
+    sendRetry = nil
+    ackRetry = nil
+  }
+
+  mutating func detach(_ bytes: Data, until deadline: UInt64) {
+    pending.append(Removal(bytes: bytes, deadline: deadline))
+    friend = nil
+    revokeUntil = nil
+    suspended = false
+    syncRetry = nil
   }
 
   mutating func purge(_ now: UInt64) {
+    pending.removeAll { $0.deadline <= now }
     if let quietUntil, quietUntil <= now { self.quietUntil = nil }
-    landings.removeAll { $0 + 60 <= now }
+    if let at = sendRetry?.at, at > now && at - now > 60 { sendRetry = nil }
+    if let at = ackRetry?.at, at > now && at - now > 60 { ackRetry = nil }
+    if retryAt > now && retryAt - now > 60 {
+      retryAt = 0
+      delay = 0
+    }
+    landings.removeAll { $0 > now || now - $0 >= 60 }
     letters.removeAll { $0.expiry + 120 <= now }
     for i in letters.indices where letters[i].deadline <= now {
       letters[i].frame = nil
       letters[i].stage = .expired
       letters[i].acknowledge = false
     }
+    if ackRetry != nil && !letters.contains(where: { $0.acknowledge }) { ackRetry = nil }
+    if sendRetry != nil && !letters.contains(where: { $0.stage == .queued }) { sendRetry = nil }
   }
 }
 
@@ -70,8 +128,11 @@ final class Journal: KeyStorage, Inbox {
   private var marker: Marker?
   private(set) var ledger = Ledger()
   private var ready = false
+  private var damaged = false
 
-  init(_ directory: URL, vault: KeyStorage, clock: @escaping () -> UInt64) throws {
+  init(_ directory: URL, vault: KeyStorage, startOver: Bool = false, clock: @escaping () -> UInt64)
+    throws
+  {
     self.clock = clock
     self.vault = vault
     var root = directory
@@ -81,9 +142,65 @@ final class Journal: KeyStorage, Inbox {
     values.isExcludedFromBackup = true
     try root.setResourceValues(values)
     let file = root.appendingPathComponent("delivery.sqlite")
-    let existed = FileManager.default.fileExists(atPath: file.path)
     let initial = try vault.load(slot)
-    guard sqlite3_open(file.path, &db) == SQLITE_OK else { throw PaperError.storage }
+    do {
+      try open(file)
+      if initial == nil, try snapshot(0) == nil {
+        if let pending = try snapshot(1) {
+          let first = try? PropertyListDecoder().decode(Ledger.self, from: pending)
+          guard first == Ledger(generation: 1) else { throw PaperError.mismatch }
+        }
+        ready = true
+        try commit(ledger, pair: nil)
+      }
+      try recover()
+    } catch PaperError.mismatch where startOver {
+      guard try vault.load(slot) == initial else { throw PaperError.storage }
+      let replacement = resetLedger(initial)
+      if damaged {
+        sqlite3_close(db)
+        db = nil
+        for suffix in ["-wal", "-shm", "-journal"] {
+          let path = file.path + suffix
+          if FileManager.default.fileExists(atPath: path) {
+            try FileManager.default.removeItem(atPath: path)
+          }
+        }
+        try Data().write(to: file, options: .atomic)
+        try open(file)
+      }
+      ready = true
+      try commit(replacement, pair: nil)
+    }
+  }
+
+  private func resetLedger(_ stored: Data?) -> Ledger {
+    var fresh = Ledger()
+    let decoder = PropertyListDecoder()
+    guard let stored, let marker = try? decoder.decode(Marker.self, from: stored) else {
+      fresh.askFriendToRemove = true
+      return fresh
+    }
+    guard let value = marker.pair else { return fresh }
+    guard let old = try? decoder.decode(Pair.self, from: value),
+      old.registration.count == 112, old.role <= 1
+    else {
+      fresh.askFriendToRemove = true
+      return fresh
+    }
+    let removal = old.revocation ?? (try? PaperClient.revocation(old).bytes)
+    if let removal {
+      fresh.blocked.append(old.id)
+      fresh.detach(removal, until: clock() + 604800)
+    } else if old.phase != .invited {
+      fresh.askFriendToRemove = true
+    }
+    return fresh
+  }
+
+  private func open(_ file: URL) throws {
+    let result = sqlite3_open(file.path, &db)
+    guard result == SQLITE_OK else { throw databaseError() }
     try execute("PRAGMA locking_mode=EXCLUSIVE")
     try execute("PRAGMA fullfsync=ON")
     try execute("PRAGMA synchronous=FULL")
@@ -91,17 +208,25 @@ final class Journal: KeyStorage, Inbox {
     try execute(
       "CREATE TABLE IF NOT EXISTS snapshots(slot INTEGER PRIMARY KEY, body BLOB NOT NULL)")
     try execute("COMMIT")
-    if !existed, initial == nil {
-      ready = true
-      try commit(ledger, pair: nil)
+  }
+
+  static func sqliteError(_ code: Int32) -> PaperError {
+    switch code & 0xff {
+    case SQLITE_CORRUPT, SQLITE_NOTADB: .mismatch
+    default: .storage
     }
-    try recover()
+  }
+
+  private func databaseError() -> PaperError {
+    let error = Self.sqliteError(sqlite3_errcode(db))
+    if error == .mismatch { damaged = true }
+    return error
   }
 
   deinit { sqlite3_close(db) }
 
   private func execute(_ sql: String) throws {
-    guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw PaperError.storage }
+    guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw databaseError() }
   }
 
   private func snapshot(_ index: Int) throws -> Data? {
@@ -109,12 +234,12 @@ final class Journal: KeyStorage, Inbox {
     guard
       sqlite3_prepare_v2(db, "SELECT body FROM snapshots WHERE slot=\(index)", -1, &query, nil)
         == SQLITE_OK
-    else { throw PaperError.storage }
+    else { throw databaseError() }
     defer { sqlite3_finalize(query) }
     let code = sqlite3_step(query)
     if code == SQLITE_DONE { return nil }
     guard code == SQLITE_ROW, let bytes = sqlite3_column_blob(query, 0) else {
-      throw PaperError.storage
+      throw databaseError()
     }
     return Data(bytes: bytes, count: Int(sqlite3_column_bytes(query, 0)))
   }
@@ -124,7 +249,7 @@ final class Journal: KeyStorage, Inbox {
     guard
       sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO snapshots VALUES(1,?)", -1, &query, nil)
         == SQLITE_OK
-    else { throw PaperError.storage }
+    else { throw databaseError() }
     defer { sqlite3_finalize(query) }
     try data.withUnsafeBytes { bytes in
       guard
@@ -132,32 +257,32 @@ final class Journal: KeyStorage, Inbox {
           query, 1, bytes.baseAddress, Int32(data.count),
           unsafeBitCast(-1, to: sqlite3_destructor_type.self)) == SQLITE_OK,
         sqlite3_step(query) == SQLITE_DONE
-      else { throw PaperError.storage }
+      else { throw databaseError() }
     }
   }
 
   func recover() throws {
-    guard let stored = try vault.load(slot) else { throw PaperError.storage }
-    let current = try PropertyListDecoder().decode(Marker.self, from: stored)
+    guard let stored = try vault.load(slot),
+      let current = try? PropertyListDecoder().decode(Marker.self, from: stored)
+    else { throw PaperError.mismatch }
     if ready, current.generation == marker?.generation, current.digest == marker?.digest,
       current.pair == marker?.pair
     {
       return
     }
     ready = false
-    if let pending = try snapshot(1) {
-      if pending.hash256 == current.digest {
-        try execute("UPDATE OR REPLACE snapshots SET slot=0 WHERE slot=1")
-      } else {
-        try execute("DELETE FROM snapshots WHERE slot=1")
-      }
+    let pending = try snapshot(1)
+    let replay = pending?.hash256 == current.digest
+    let data = try replay ? pending : snapshot(0)
+    guard let data, data.hash256 == current.digest,
+      let saved = try? PropertyListDecoder().decode(Ledger.self, from: data),
+      saved.generation == current.generation, (saved.friend == nil) == (current.pair == nil)
+    else { throw PaperError.mismatch }
+    if replay {
+      try execute("UPDATE OR REPLACE snapshots SET slot=0 WHERE slot=1")
+    } else if pending != nil {
+      try execute("DELETE FROM snapshots WHERE slot=1")
     }
-    guard let data = try snapshot(0), data.hash256 == current.digest else {
-      throw PaperError.storage
-    }
-    let saved = try PropertyListDecoder().decode(Ledger.self, from: data)
-    guard saved.generation == current.generation, (saved.friend == nil) == (current.pair == nil)
-    else { throw PaperError.storage }
     ledger = saved
     marker = current
     ready = true
@@ -175,7 +300,12 @@ final class Journal: KeyStorage, Inbox {
     let change = Marker(generation: next.generation, digest: data.hash256, pair: pair)
     ready = false
     try prepare(data)
-    try vault.save(PropertyListEncoder().encode(change), for: slot)
+    let encoded = try PropertyListEncoder().encode(change)
+    do {
+      try vault.save(encoded, for: slot)
+    } catch {
+      guard try vault.load(slot) == encoded else { throw error }
+    }
     try execute("UPDATE OR REPLACE snapshots SET slot=0 WHERE slot=1")
     ledger = next
     marker = change
@@ -199,11 +329,20 @@ final class Journal: KeyStorage, Inbox {
     guard ledger.friend == nil || ledger.friend == id else { throw PaperError.invalidState }
     var next = ledger
     next.friend = id
+    next.askFriendToRemove = nil
     let pair = try PropertyListDecoder().decode(Pair.self, from: value)
     if pair.phase == .burned || pair.phase == .revoked {
       next.block(id, until: pair.revocation == nil ? clock() : clock() + 604800)
     }
-    try commit(next, pair: value)
+    if pair.phase == .revoked {
+      guard let bytes = pair.revocation, let deadline = next.revokeUntil else {
+        throw PaperError.storage
+      }
+      next.detach(bytes, until: deadline)
+      try commit(next, pair: nil)
+    } else {
+      try commit(next, pair: value)
+    }
   }
   func remove(_ id: Data) throws {
     try recover()
@@ -224,6 +363,13 @@ final class Journal: KeyStorage, Inbox {
       .deadline
   }
   func insert(friend: Data, direction: UInt8, id: Data, frame: Data, expires: UInt64) throws {
+    try record(
+      friend: friend, direction: direction, id: id, frame: frame, expires: expires, discard: false)
+  }
+
+  func record(friend: Data, direction: UInt8, id: Data, frame: Data, expires: UInt64, discard: Bool)
+    throws
+  {
     try update { state in
       guard state.friend == friend, !state.blocked.contains(friend), clock() < expires else {
         throw PaperError.invalidState
@@ -234,7 +380,12 @@ final class Journal: KeyStorage, Inbox {
         }
         state.letters[i].acknowledge = true
       } else {
-        state.letters.append(Letter(frame, sending: false, now: clock()))
+        var letter = Letter(frame, sending: false, now: clock())
+        if discard {
+          letter.frame = nil
+          letter.stage = .discarded
+        }
+        state.letters.append(letter)
       }
     }
   }

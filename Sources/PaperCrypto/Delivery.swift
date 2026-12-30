@@ -10,7 +10,11 @@ public struct DeliveryState: Sendable {
   }
   public let link: Link
   public let quietUntil: UInt64?
+  public let askFriendToRemove: Bool
+  public let removalPending: Bool
   public let waiting: Bool
+  public let retrying: Bool
+  public let heldByClock: Int
   public let sent: Bool
   public let landing: Data?
   public let shown: Bool
@@ -19,16 +23,17 @@ public struct DeliveryState: Sendable {
 public final class Delivery {
   private let journal: Journal
   private let client: PaperClient
-  private let relay: Relay
+  var post: (Frame) throws -> Frame
   private let clock: () -> UInt64
 
   public init(
     directory: URL, keys: KeyStorage = KeychainKeys(), address: String = "http://127.0.0.1:8787",
+    startOver: Bool = false,
     clock: @escaping () -> UInt64 = { UInt64(Date().timeIntervalSince1970) }
   ) throws {
     self.clock = clock
-    relay = try Relay(address)
-    journal = try Journal(directory, vault: keys, clock: clock)
+    post = try Relay(address).post
+    journal = try Journal(directory, vault: keys, startOver: startOver, clock: clock)
     client = PaperClient(keys: journal, inbox: journal, clock: clock)
     try cleanup()
   }
@@ -41,14 +46,20 @@ public final class Delivery {
       let pair = try client.load(id)
       if pair.phase == .active, journal.ledger.blocked.contains(id) {
         _ = try client.revoke(id)
+      } else if pair.phase == .revoked {
+        try client.save(pair)
       }
     } catch PaperError.expired {}
-    if let until = journal.ledger.revokeUntil, now >= until { try journal.remove(id) }
+    if journal.ledger.friend == nil {
+      try journal.update { $0.purge(now) }
+    } else if let until = journal.ledger.revokeUntil, now >= until {
+      try journal.remove(id)
+    }
   }
 
-  private func friend() throws -> Data {
+  private func friend(allowSuspended: Bool = false) throws -> Data {
     try cleanup()
-    guard let id = journal.ledger.friend, !journal.ledger.suspended,
+    guard let id = journal.ledger.friend, allowSuspended || !journal.ledger.suspended,
       !journal.ledger.blocked.contains(id)
     else {
       throw PaperError.invalidState
@@ -77,10 +88,12 @@ public final class Delivery {
   public func revoke() throws {
     try cleanup()
     guard let id = journal.ledger.friend else { throw PaperError.invalidState }
-    if try client.load(id).phase == .active {
+    let phase = try client.load(id).phase
+    if phase == .active {
       try journal.update { $0.block(id, until: clock() + 604800) }
       _ = try client.revoke(id)
     } else {
+      if phase == .invited { _ = try? request(.cancel, id) }
       try client.cancel(id)
     }
   }
@@ -116,14 +129,20 @@ public final class Delivery {
     } else {
       link = .empty
     }
+    let now = clock()
     let incoming = state.letters.first {
       $0.stage == .shown || ($0.stage == .received && state.landings.count < 3)
     }
     return DeliveryState(
-      link: link, quietUntil: state.quietUntil,
-      waiting: state.delay > 0 || state.letters.contains { $0.stage == .queued },
+      link: link, quietUntil: state.quietUntil, askFriendToRemove: state.askFriendToRemove == true,
+      removalPending: !state.pending.isEmpty,
+      waiting: state.delay > 0 || state.ackRetry != nil
+        || state.letters.contains { $0.stage == .queued },
+      retrying: state.delay > 0 || state.sendRetry != nil || state.ackRetry != nil,
+      heldByClock: state.letters.filter { $0.ahead(of: now) }.count,
       sent: state.letters.contains { $0.stage == .sent },
-      landing: link == .active && state.quietUntil == nil ? incoming?.id : nil,
+      landing: (link == .active || link == .blocked) && state.quietUntil == nil
+        ? incoming?.id : nil,
       shown: state.quietUntil == nil && incoming?.stage == .shown)
   }
 
@@ -138,7 +157,7 @@ public final class Delivery {
   }
 
   public func read(_ message: Data) throws -> String {
-    let id = try friend()
+    let id = try friend(allowSuspended: true)
     guard journal.ledger.quietUntil == nil,
       let frame = journal.ledger.letters.first(where: { $0.id == message && $0.stage == .shown })?
         .frame
@@ -147,7 +166,7 @@ public final class Delivery {
   }
 
   public func dismiss(_ message: Data) throws {
-    _ = try friend()
+    _ = try friend(allowSuspended: true)
     try journal.update { state in
       guard let i = state.letters.firstIndex(where: { $0.id == message && $0.stage == .shown })
       else { throw PaperError.invalidState }
@@ -158,32 +177,67 @@ public final class Delivery {
 
   public func sync() throws {
     try cleanup()
-    guard let id = journal.ledger.friend, journal.ledger.retryAt <= clock() else { return }
-    let pair = try client.load(id)
     do {
-      switch pair.phase {
-      case .revoked, .burned:
-        if let bytes = pair.revocation { _ = try result(relay.post(Frame(bytes)), .revoke) }
-        try journal.remove(id)
-      case .active:
-        if journal.ledger.suspended { return }
-        try transfer(id)
-      default: try pairStep(pair)
+      if let id = journal.ledger.friend {
+        let pair = try client.load(id)
+        if pair.phase == .active {
+          try transfer(id)
+        } else {
+          try attempt(\.syncRetry) {
+            if pair.phase == .burned {
+              if let bytes = pair.revocation {
+                do { _ = try result(post(Frame(bytes)), .revoke) } catch RelayFailure.rejected {}
+              }
+              try journal.remove(id)
+            } else {
+              try pairStep(pair)
+            }
+          }
+        }
       }
-      try journal.update {
-        $0.delay = 0
-        $0.retryAt = 0
-      }
-    } catch let error as RelayFailure {
-      if error == .rejected, pair.phase == .active {
-        try journal.update { $0.suspended = true }
-        return
-      }
-      try journal.update {
-        $0.delay = error == .full ? 60 : min(60, max(2, $0.delay * 2))
-        $0.retryAt = clock() + $0.delay
+      try retryRemoval()
+    } catch RelayFailure.offline {}
+  }
+
+  private func retryRemoval() throws {
+    let now = clock()
+    guard
+      let removal = journal.ledger.pending.first(where: {
+        guard let at = $0.retry?.at else { return true }
+        return at <= now || at - now > 60
+      })
+    else { return }
+    var retry: Retry?
+    do {
+      _ = try result(post(Frame(removal.bytes)), .revoke)
+    } catch {
+      retry = Retry(removal.retry, full: (error as? RelayFailure) == .full, now: clock())
+    }
+    try journal.update { state in
+      state.pending.removeAll { $0 == removal }
+      if let retry, removal.deadline > clock() {
+        state.pending.append(
+          Removal(bytes: removal.bytes, deadline: removal.deadline, retry: retry))
       }
     }
+  }
+
+  private func attempt(_ path: WritableKeyPath<Ledger, Retry?>, _ work: () throws -> Void) throws {
+    let previous = journal.ledger[keyPath: path]
+    guard (previous?.at ?? 0) <= clock() else { return }
+    do {
+      try work()
+    } catch let error as PaperError where error == .storage || error == .mismatch {
+      throw error
+    } catch {
+      try journal.update {
+        $0[keyPath: path] = Retry(
+          previous, full: $0.suspended || (error as? RelayFailure) == .full, now: clock())
+      }
+      if error as? RelayFailure == .offline { throw RelayFailure.offline }
+      return
+    }
+    if previous != nil { try journal.update { $0[keyPath: path] = nil } }
   }
 
   private func result(_ response: Frame, _ op: RelayOperation) throws -> Frame {
@@ -195,18 +249,20 @@ public final class Delivery {
     case 4 where op == .fetch: return response
     case 2: throw RelayFailure.full
     case 1: throw RelayFailure.rejected
-    default: throw RelayFailure.offline
+    default: throw PaperError.malformed
     }
   }
 
   @discardableResult private func request(_ op: RelayOperation, _ id: Data, letter: Letter? = nil)
     throws -> Frame
   {
-    guard try friend() == id else { throw PaperError.invalidState }
+    guard try friend(allowSuspended: op == .fetch) == id else { throw PaperError.invalidState }
     let query = try client.challengeRequest(op, for: id)
-    let challenge = try relay.post(query)
+    let challenge = try post(query)
     if challenge.kind == .result {
-      _ = try result(challenge, op)
+      do { _ = try result(challenge, op) } catch RelayFailure.rejected {
+        throw PaperError.malformed
+      }
       throw PaperError.malformed
     }
     let signed: Frame
@@ -217,7 +273,7 @@ public final class Delivery {
     } else {
       signed = try client.sign(query, challenge: challenge, note: letter?.frame.map(Frame.init))
     }
-    return try result(relay.post(signed), op)
+    return try result(post(signed), op)
   }
 
   private func pairStep(_ pair: Pair) throws {
@@ -251,23 +307,48 @@ public final class Delivery {
   }
 
   private func transfer(_ id: Data) throws {
-    if let ack = journal.ledger.letters.first(where: { $0.acknowledge }) {
-      try acknowledge(ack, id)
-    }
-    if let outgoing = journal.ledger.letters.first(where: { $0.stage == .queued }) {
-      try request(.enqueue, id, letter: outgoing)
-      try journal.update { state in
-        guard let i = state.letters.firstIndex(of: outgoing) else { throw PaperError.storage }
-        state.letters[i].frame = nil
-        state.letters[i].stage = .sent
+    if !journal.ledger.suspended {
+      try pendingAcknowledgement(id)
+      let now = clock()
+      if let outgoing = journal.ledger.letters.first(where: {
+        $0.stage == .queued && !$0.ahead(of: now)
+      }) {
+        try attempt(\.sendRetry) {
+          try request(.enqueue, id, letter: outgoing)
+          try journal.update { state in
+            guard let i = state.letters.firstIndex(of: outgoing) else { throw PaperError.storage }
+            state.letters[i].frame = nil
+            state.letters[i].stage = .sent
+          }
+        }
       }
     }
-    let response = try request(.fetch, id)
-    if response.bytes[6] == 4 { return }
-    let frame = try Frame(Data(response.bytes.dropFirst(9)))
-    _ = try client.receive(frame, from: id)
+    try attempt(\.syncRetry) {
+      let response: Frame
+      do { response = try request(.fetch, id) } catch RelayFailure.rejected {
+        if journal.ledger.suspended { throw RelayFailure.rejected }
+        do { response = try request(.fetch, id) } catch RelayFailure.rejected {
+          try journal.update { $0.suspended = true }
+          throw RelayFailure.rejected
+        }
+      }
+      if response.bytes[6] != 4 {
+        let frame = try Frame(Data(response.bytes.dropFirst(9)))
+        let discard = try client.authenticatedText(frame, from: id) == nil
+        guard try friend(allowSuspended: true) == id else { throw PaperError.invalidState }
+        let d = frame.bytes
+        try journal.record(
+          friend: id, direction: d[21], id: d.part(86, 102), frame: d, expires: d.number(110),
+          discard: discard)
+      }
+      if journal.ledger.suspended { try journal.update { $0.suspended = false } }
+    }
+    if !journal.ledger.suspended { try pendingAcknowledgement(id) }
+  }
+
+  private func pendingAcknowledgement(_ id: Data) throws {
     if let ack = journal.ledger.letters.first(where: { $0.acknowledge }) {
-      try acknowledge(ack, id)
+      try attempt(\.ackRetry) { try acknowledge(ack, id) }
     }
   }
 

@@ -1,16 +1,23 @@
 import Foundation
+import SQLite3
 import Testing
 
 @testable import PaperCrypto
 
 private final class InterruptibleKeys: KeyStorage {
   var marker: Data?
+  var locked = false
+  var interruptAfterBlock = false
   var failBefore = false
   var failAfter = false
-  func load(_ id: Data) throws -> Data? { marker }
+  func load(_ id: Data) throws -> Data? {
+    if locked { throw PaperError.storage }
+    return marker
+  }
   func save(_ value: Data, for id: Data) throws {
     if failBefore { throw PaperError.storage }
     marker = value
+    if interruptAfterBlock { failBefore = true }
     if failAfter { throw PaperError.storage }
   }
   func remove(_ id: Data) { marker = nil }
@@ -35,7 +42,7 @@ private func temporary(_ test: (URL) throws -> Void) throws {
       let journal = try Journal(root, vault: keys, clock: { 1 })
       #expect(journal.ledger.retryAt == 0)
       keys.failAfter = true
-      #expect(throws: PaperError.storage) { try journal.update { $0.retryAt = 3 } }
+      try journal.update { $0.retryAt = 3 }
     }
     keys.failAfter = false
     let journal = try Journal(root, vault: keys, clock: { 1 })
@@ -55,9 +62,9 @@ private func temporary(_ test: (URL) throws -> Void) throws {
       try journal.update { $0.retryAt = 1 }
       keys.marker = old
     }
-    #expect(throws: PaperError.storage) { _ = try Journal(root, vault: keys, clock: { 1 }) }
+    #expect(throws: PaperError.mismatch) { _ = try Journal(root, vault: keys, clock: { 1 }) }
     keys.marker = nil
-    #expect(throws: PaperError.storage) { _ = try Journal(root, vault: keys, clock: { 1 }) }
+    #expect(throws: PaperError.mismatch) { _ = try Journal(root, vault: keys, clock: { 1 }) }
   }
 }
 
@@ -129,21 +136,22 @@ private func temporary(_ test: (URL) throws -> Void) throws {
     do {
       let delivery = try Delivery(directory: root, keys: keys, clock: { now })
       try delivery.send("fixture")
-      keys.failAfter = true
+      keys.interruptAfterBlock = true
       #expect(throws: PaperError.storage) { try delivery.revoke() }
     }
-    keys.failAfter = false
+    keys.interruptAfterBlock = false
+    keys.failBefore = false
     do {
       let delivery = try Delivery(directory: root, keys: keys, clock: { now + 60 })
-      #expect(try delivery.state().link == .removing)
+      #expect(try delivery.state().removalPending)
       #expect(throws: PaperError.invalidState) { try delivery.send("fixture") }
     }
     do {
       let journal = try Journal(root, vault: keys, clock: { now + 60 })
-      let pair = try PaperClient(keys: journal, inbox: journal, clock: { now }).load(f.id)
-      #expect(pair.identity == nil && pair.revocation != nil)
+      #expect(journal.ledger.friend == nil && journal.ledger.pending.count == 1)
+      #expect(throws: PaperError.invalidState) { _ = try journal.load(f.id) }
       #expect(journal.ledger.letters.isEmpty && journal.ledger.blocked.contains(f.id))
-      #expect(journal.ledger.revokeUntil == now + 604800)
+      #expect(journal.ledger.pending.first?.deadline == now + 604800)
     }
     let delivery = try Delivery(directory: root, keys: keys, clock: { now + 604800 })
     #expect(try delivery.state().link == .empty)
@@ -190,5 +198,141 @@ private func temporary(_ test: (URL) throws -> Void) throws {
     now += 60
     #expect(ids.count == 4)
     #expect(try client.state().landing == nil)
+  }
+}
+
+@Test func emptySetupRecovers() throws {
+  try temporary { root in
+    let keys = MemoryKeys()
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    try Data().write(to: root.appendingPathComponent("delivery.sqlite"))
+    _ = try Delivery(directory: root, keys: keys)
+  }
+}
+
+@Test func markerWriteReallySucceeded() throws {
+  try temporary { root in
+    let f = try Friends()
+    let keys = InterruptibleKeys()
+    do {
+      let journal = try Journal(root, vault: keys, clock: { f.a.now })
+      try journal.save(#require(f.a.keys.load(f.id)), for: f.id)
+    }
+    keys.failAfter = true
+    do {
+      let client = try Delivery(directory: root, keys: keys, clock: { f.a.now })
+      try client.send("fixture")
+    }
+    keys.failAfter = false
+    let journal = try Journal(root, vault: keys, clock: { f.a.now })
+    #expect(journal.ledger.letters.count == 1)
+  }
+}
+
+@Test func distinctLostStore() throws {
+  try temporary { root in
+    let keys = InterruptibleKeys()
+    _ = try Delivery(directory: root, keys: keys)
+    let prior = keys.marker
+    try temporary { other in
+      do {
+        _ = try Delivery(directory: other, keys: keys)
+        Issue.record("Missing snapshot accepted")
+      } catch let error as PaperError {
+        #expect(error == .mismatch)
+      }
+      #expect(keys.marker == prior)
+      keys.locked = true
+      #expect(throws: PaperError.storage) {
+        _ = try Journal(other, vault: keys, startOver: true, clock: { 1 })
+      }
+      #expect(keys.marker == prior)
+      keys.locked = false
+      do {
+        let restored = try Journal(other, vault: keys, startOver: true, clock: { 1 })
+        #expect(restored.ledger.friend == nil)
+      }
+      _ = try Delivery(directory: other, keys: keys)
+    }
+  }
+}
+
+@Test func interruptedFirstLaunch() throws {
+  try temporary { root in
+    let keys = InterruptibleKeys()
+    keys.failBefore = true
+    #expect(throws: PaperError.storage) { _ = try Delivery(directory: root, keys: keys) }
+    keys.failBefore = false
+    let client = try Delivery(directory: root, keys: keys)
+    _ = try client.invite()
+  }
+}
+
+@Test(arguments: [false, true]) func damagedFileRecovery(truncate: Bool) throws {
+  try temporary { root in
+    let keys = MemoryKeys()
+    _ = try Delivery(directory: root, keys: keys)
+    let file = root.appendingPathComponent("delivery.sqlite")
+    let data = try Data(contentsOf: file)
+    let broken = truncate ? Data(data.prefix(data.count / 2)) : Data(repeating: 7, count: 8192)
+    try broken.write(to: file)
+    #expect(throws: PaperError.mismatch) { _ = try Delivery(directory: root, keys: keys) }
+    let preserved = try Data(contentsOf: file) == broken
+    #expect(preserved)
+    do {
+      let restored = try Delivery(directory: root, keys: keys, startOver: true)
+      _ = try restored.invite()
+    }
+    _ = try Delivery(directory: root, keys: keys)
+  }
+}
+
+@Test func resetRevokesReadableIdentity() throws {
+  try temporary { root in
+    let f = try Friends()
+    let keys = MemoryKeys()
+    do {
+      let journal = try Journal(root, vault: keys, clock: { f.a.now })
+      try journal.save(#require(f.a.keys.load(f.id)), for: f.id)
+    }
+    try temporary { other in
+      do {
+        let first = try Delivery(directory: other, keys: keys, startOver: true, clock: { f.a.now })
+        first.post = { _ in try .result(.revoke, status: 1) }
+        try first.sync()
+        #expect(try first.state().removalPending)
+      }
+      let reset = try Delivery(directory: other, keys: keys, clock: { f.a.now + 5 })
+      var revoked = false
+      reset.post = { frame in
+        try frame.verifyRevocation(
+          friend: f.id, a: f.invite.bytes.part(53, 117), b: f.claim.bytes.part(117, 181))
+        revoked = true
+        return try .result(.revoke, status: 0)
+      }
+      try reset.sync()
+      #expect(revoked)
+    }
+  }
+}
+
+@Test func onlyCorruptionOffersReset() {
+  for code in [SQLITE_CORRUPT, SQLITE_NOTADB, SQLITE_CORRUPT | 256] {
+    #expect(Journal.sqliteError(code) == .mismatch)
+  }
+  for code in [SQLITE_BUSY, SQLITE_LOCKED, SQLITE_FULL, SQLITE_IOERR, SQLITE_IOERR | 256] {
+    #expect(Journal.sqliteError(code) == .storage)
+  }
+}
+
+@Test func busyDatabaseCannotReset() throws {
+  try temporary { root in
+    let keys = MemoryKeys()
+    let open = try Delivery(directory: root, keys: keys)
+    _ = try open.invite()
+    #expect(throws: PaperError.storage) {
+      _ = try Delivery(directory: root, keys: keys, startOver: true)
+    }
+    guard case .invited = try open.state().link else { throw PaperError.invalidState }
   }
 }

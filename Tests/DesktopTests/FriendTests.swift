@@ -1,7 +1,7 @@
 import AppKit
-import PaperCrypto
 import Testing
 
+@testable import PaperCrypto
 @testable import PaperPlane
 
 @MainActor @Test func compareEveryGroup() {
@@ -73,8 +73,12 @@ import Testing
         v.render(link, name: "Ash", waiting: false)
         try capture(v, name)
       }
+      v.render(.blocked, name: "", waiting: false, confirmingReset: true)
+      try capture(v, "confirm-reset")
       v.render(.joining, name: "Sky", waiting: true)
       try capture(v, "offline")
+      v.offerReset()
+      try capture(v, "start-over")
       d.editor.contentView = d.sheet
       d.count.stringValue = "Ash · 22 / 120"
       try capture(d.sheet, "write")
@@ -138,6 +142,10 @@ import Testing
       try capture(v, "retry")
       v.render(.removing, name: "", waiting: true)
       try capture(v, "removing")
+      v.render(.empty, name: "", waiting: false, removalPending: true)
+      try capture(v, "pending")
+      v.render(.empty, name: "", waiting: false, askFriendToRemove: true)
+      try capture(v, "missing-keys")
       d.editor.contentView = d.sheet
       d.note.stringValue = "Coffee after the rain?"
       let friends = Friends(d)
@@ -148,7 +156,21 @@ import Testing
       friends.caption = "Friend · "
       d.updateCount()
       try capture(d.sheet, "refresh")
+      friends.saveFailed = false
+      friends.caption = "Friend · Waiting · "
+      d.updateCount()
+      try capture(d.sheet, "before-retry")
+      friends.retrying = true
+      d.updateCount()
+      try capture(d.sheet, "retrying")
+      friends.retrying = false
+      for count in [1, 2] {
+        friends.heldByClock = count
+        d.updateCount()
+        try capture(d.sheet, "clock-\(count)")
+      }
       d.friends = nil
+      d.updateCount()
       try capture(d.plane, "landed")
       d.note.stringValue = "Coffee after the rain?"
       d.note.isEditable = false
@@ -254,14 +276,65 @@ import Testing
   #expect(b.confirming && b.view.primary.title == "Remove")
   b.secondary()
   #expect(b.connected && !b.confirming && sky.note.string == "draft")
+  try await b.mailbox.send("fixture")
+  b.apply(try await b.mailbox.sync())
+  let received = try await a.mailbox.sync()
+  a.ready = true
+  try await a.mailbox.send("fixture")
+  let paused = DeliveryState(
+    link: .blocked, quietUntil: nil, askFriendToRemove: false, removalPending: false, waiting: true,
+    retrying: true, heldByClock: 0, sent: true, landing: received.landing, shown: false)
+  a.apply(paused)
+  a.secondary()
+  #expect(!a.editing)
+  #expect(a.view.primary.title == "Cancel")
+  guard !a.editing else {
+    await a.changing?.value
+    return
+  }
+  a.apply(paused)
+  #expect(a.view.primary.title == "Cancel")
+  a.primary()
+  #expect(a.view.heading.stringValue == "Connection paused")
+  let kept = try await a.mailbox.load()
+  #expect(kept.waiting && kept.landing != nil && kept.landing == received.landing)
+  a.secondary()
+  a.apply(kept)
+  #expect(ash.editor.contentView === ash.sheet && a.connected)
+  a.secondary()
+  #expect(!a.editing)
+  a.apply(paused)
+  #expect(a.view.primary.title == "Close")
+  a.secondary()
+  a.secondary()
+  await a.changing?.value
+  #expect(a.connected)
+  a.apply(try await a.mailbox.sync())
+  #expect(a.connected && !a.waiting)
   sky.removeFriend()
   b.primary()
   await b.changing?.value
-  #expect(b.link == .removing && b.incoming == nil)
+  #expect(b.link == .empty && b.incoming == nil)
   b.apply(try await b.mailbox.sync())
   #expect(b.link == .empty && sky.note.string == "draft")
   a.apply(try await a.mailbox.sync())
   #expect(a.link == .blocked)
+  let saved = try #require(a.incoming)
+  saved.tick(saved.began + 2)
+  await saved.operation?.value
+  saved.advance()
+  await saved.operation?.value
+  saved.tick(saved.began + 2)
+  #expect(saved.state == .reading)
+  saved.windowWillClose(Notification(name: NSWindow.willCloseNotification))
+  await saved.operation?.value
+  a.secondary()
+  #expect(!a.editing && a.link == .blocked)
+  #expect(a.view.primary.title == "Cancel")
+  #expect(a.view.secondary.keyEquivalent.isEmpty)
+  a.secondary()
+  await a.changing?.value
+  #expect(a.link == .empty && a.removalPending)
 }
 
 @MainActor @Test func quietOptions() throws {
@@ -274,4 +347,131 @@ import Testing
   #expect(morning == UInt64(now.timeIntervalSince1970) + 24 * 3600)
   #expect(QuietChoice.indefinite.deadline() == .max)
   #expect(QuietChoice.off.deadline() == nil)
+}
+
+@MainActor @Test func pastedInviteClearsOnlyWhenUnchanged() async throws {
+  _ = NSApplication.shared
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let board = NSPasteboard.withUniqueName()
+  defer { board.releaseGlobally() }
+  let source = try Delivery(directory: root, keys: MemoryKeys())
+  let value = try source.invite()
+  for replace in [true, false] {
+    let desktop = Desktop()
+    desktop.hidden = true
+    desktop.configure()
+    let friends = Friends(
+      desktop, board: board,
+      environment: ["PAPER_TRIAL_DIR": root.appendingPathComponent(UUID().uuidString).path])
+    desktop.friends = friends
+    _ = try await friends.mailbox.load()
+    board.clearContents()
+    board.setString(value, forType: .string)
+    friends.secondary()
+    if replace {
+      board.clearContents()
+      board.setString("replacement", forType: .string)
+    }
+    await friends.changing?.value
+    #expect(friends.link == .joining)
+    let correct =
+      replace
+      ? board.string(forType: .string) == "replacement" : board.string(forType: .string) == nil
+    #expect(correct)
+  }
+}
+
+@MainActor @Test func mismatchRequiresExplicitReset() async throws {
+  _ = NSApplication.shared
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let keys = MemoryKeys()
+  do {
+    let store = try Delivery(directory: root, keys: keys)
+    _ = try store.invite()
+  }
+  let desktop = Desktop()
+  desktop.hidden = true
+  desktop.configure()
+  let friends = Friends(desktop, environment: ["PAPER_TRIAL_DIR": root.path])
+  desktop.friends = friends
+  await friends.refresh()
+  #expect(friends.needsReset && friends.view.primary.title == "Start over")
+  friends.secondary()
+  await friends.refresh()
+  do {
+    let original = try Delivery(directory: root, keys: keys)
+    guard case .invited = try original.state().link else { throw PaperError.invalidState }
+  }
+  friends.present()
+  friends.primary()
+  await friends.changing?.value
+  #expect(!friends.needsReset && friends.ready && friends.link == .empty)
+  #expect(friends.view.detail.stringValue.contains("couldn’t close"))
+  #expect(friends.view.detail.stringValue.contains("old friend"))
+  _ = try await friends.mailbox.change(.invite)
+}
+
+@MainActor @Test func badReplyLeavesInviteUsable() async throws {
+  guard let address = ProcessInfo.processInfo.environment["PAPER_TEST_BAD_RELAY"] else { return }
+  _ = NSApplication.shared
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let desktop = Desktop()
+  desktop.hidden = true
+  desktop.configure()
+  let friends = Friends(
+    desktop, environment: ["PAPER_TRIAL_DIR": root.path, "PAPER_RELAY": address])
+  desktop.friends = friends
+  await friends.refresh()
+  friends.present()
+  friends.primary()
+  await friends.changing?.value
+  await friends.refresh()
+  #expect(friends.ready && friends.waiting && !friends.needsReset)
+  #expect(friends.view.primary.isEnabled && friends.view.secondary.isEnabled)
+  #expect(friends.view.detail.stringValue == "Can’t connect right now. We’ll keep trying.")
+  friends.secondary()
+  await friends.changing?.value
+  #expect(friends.link == .empty)
+}
+
+@MainActor @Test func pausedCloseAndReturnAreSafe() async throws {
+  _ = NSApplication.shared
+  let desktop = Desktop()
+  desktop.hidden = true
+  desktop.configure()
+  let friends = Friends(
+    desktop, environment: ["PAPER_TRIAL_DIR": FileManager.default.temporaryDirectory.path])
+  desktop.friends = friends
+  friends.ready = true
+  friends.link = .blocked
+  friends.present()
+  let view = friends.view
+  #expect(view.primary.title == "Close")
+  #expect(view.secondary.title == "Reset…")
+  #expect(view.secondary.keyEquivalent.isEmpty)
+  #expect(!view.detail.stringValue.contains("Reset"))
+  let enter = try #require(
+    NSEvent.keyEvent(
+      with: .keyDown, location: .zero, modifierFlags: [], timestamp: 1,
+      windowNumber: desktop.editor.windowNumber,
+      context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false,
+      keyCode: 36))
+  #expect(view.performKeyEquivalent(with: enter))
+  #expect(!friends.editing && friends.link == .blocked)
+  friends.present()
+  friends.secondary()
+  #expect(view.primary.title == "Cancel" && view.primary.keyEquivalent == "\r")
+  #expect(view.secondary.title == "Reset" && view.secondary.keyEquivalent.isEmpty)
+  #expect(view.detail.stringValue.contains("saved and waiting notes"))
+  #expect(view.detail.stringValue.contains("friendship"))
+  #expect(view.performKeyEquivalent(with: enter))
+  #expect(view.primary.title == "Close" && !friends.editing)
+  friends.secondary()
+  desktop.closeNote()
+  #expect(view.primary.title == "Close")
+  await friends.changing?.value
+  withExtendedLifetime(desktop) {}
 }

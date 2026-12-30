@@ -335,13 +335,18 @@ export class Store {
     const reply = (code = 0) => result(op, code);
     if (op === 7) {
       const note = this.sql
-        .exec<{ frame: ArrayBuffer }>(
-          "SELECT frame FROM notes WHERE f=? AND direction=? AND frame IS NOT NULL ORDER BY rowid LIMIT 1",
+        .exec<{ frame: ArrayBuffer; id: number }>(
+          "SELECT rowid AS id, frame FROM notes WHERE f=? AND direction=? AND frame IS NOT NULL ORDER BY rowid LIMIT 1",
           f,
           1 - role,
         )
         .next().value;
-      return note ? result(op, 0, bytes(note.frame)) : reply(4);
+      if (!note) return reply(4);
+      this.sql.exec(
+        "UPDATE notes SET rowid=(SELECT max(rowid)+1 FROM notes) WHERE rowid=?",
+        note.id,
+      );
+      return result(op, 0, bytes(note.frame));
     }
     const direction = op === 6 ? role : body[0],
       m = op === 6 ? body.slice(86, 102) : body.slice(1, 17);

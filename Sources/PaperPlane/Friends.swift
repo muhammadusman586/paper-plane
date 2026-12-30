@@ -3,25 +3,28 @@ import PaperCrypto
 
 actor Mailbox {
   enum Change: Sendable {
+    case startOver
     case invite
     case join(String)
     case approve(Data)
     case cancel
+    case resetPaused
     case quiet(UInt64?)
   }
   private let directory: URL
-  private let trial: Bool
+  private let keys: KeyStorage
   private let address: String
   private var client: Delivery?
   init(directory: URL, trial: Bool, address: String) {
     self.directory = directory
-    self.trial = trial
+    keys = trial ? MemoryKeys() : KeychainKeys()
     self.address = address
   }
-  func load() throws -> DeliveryState {
+  func load(startOver: Bool = false) throws -> DeliveryState {
+    if startOver { client = nil }
     if client == nil {
       client = try Delivery(
-        directory: directory, keys: trial ? MemoryKeys() : KeychainKeys(), address: address)
+        directory: directory, keys: keys, address: address, startOver: startOver)
     }
     return try current().state()
   }
@@ -34,15 +37,20 @@ actor Mailbox {
     return try current().state()
   }
   func change(_ action: Change) throws -> DeliveryState {
-    let delivery = try current()
     switch action {
-    case .invite: _ = try delivery.invite()
-    case .join(let value): try delivery.join(value)
-    case .approve(let hash): try delivery.approve(hash)
-    case .cancel: try delivery.revoke()
-    case .quiet(let deadline): try delivery.quiet(until: deadline)
+    case .startOver: return try load(startOver: true)
+    case .invite: _ = try current().invite()
+    case .join(let value): try current().join(value)
+    case .approve(let hash): try current().approve(hash)
+    case .cancel: try current().revoke()
+    case .resetPaused:
+      let delivery = try current()
+      let state = try delivery.state()
+      guard state.link == .blocked else { return state }
+      try delivery.revoke()
+    case .quiet(let deadline): try current().quiet(until: deadline)
     }
-    return try delivery.state()
+    return try current().state()
   }
   func send(_ text: String) throws { try current().send(text) }
   func landed(_ id: Data) throws { try current().landed(id) }
@@ -53,14 +61,20 @@ actor Mailbox {
 @MainActor final class Friends {
   unowned let desktop: Desktop
   let mailbox: Mailbox
+  let board: NSPasteboard
   let name: String
   let view = FriendSheet()
   var link = DeliveryState.Link.empty
   var waiting = false
+  var retrying = false
+  var heldByClock = 0
+  var removalPending = false
+  var askFriendToRemove = false
   var caption = ""
   var connected: Bool { link == .active }
   var incoming: Incoming?
   var ready = false
+  var needsReset = false
   var error: String?
   private var revision = 0
   var editing = false
@@ -70,9 +84,12 @@ actor Mailbox {
   private(set) var changing: Task<Void, Never>?
   var copied: Int?
 
-  init(_ desktop: Desktop, environment env: [String: String] = ProcessInfo.processInfo.environment)
-  {
+  init(
+    _ desktop: Desktop, board: NSPasteboard = .general,
+    environment env: [String: String] = ProcessInfo.processInfo.environment
+  ) {
     self.desktop = desktop
+    self.board = board
     let trial = env["PAPER_TRIAL_DIR"]
     name = trial == nil ? "" : (env["PAPER_TRIAL_NAME"] ?? "")
     let directory =
@@ -95,28 +112,44 @@ actor Mailbox {
     }
     Task {
       while !Task.isCancelled {
-        do {
-          let started = revision
-          if !ready && !editing {
-            let state = try await mailbox.load()
-            guard started == revision, !editing else { continue }
-            ready = true
-            self.error = nil
-            if state.link != .empty && state.link != .active { present() }
-            apply(state)
-            if !name.isEmpty { FileHandle.standardOutput.write(Data("ready\n".utf8)) }
-          }
-          if !editing {
-            let state = try await mailbox.sync()
-            if started == revision { apply(state) }
-          }
-        } catch {
-          ready = false
-          self.error = "Can’t access this store. Unlock your Mac or use the local trial."
-          render()
-        }
+        await refresh()
         try? await Task.sleep(for: .seconds(1))
       }
+    }
+  }
+
+  func refresh() async {
+    guard !editing, !needsReset else { return }
+    let started = revision
+    do {
+      if !ready {
+        let state = try await mailbox.load()
+        guard started == revision else { return }
+        ready = true
+        self.error = nil
+        if state.link != .empty && state.link != .active { present() }
+        apply(state)
+        if !name.isEmpty { FileHandle.standardOutput.write(Data("ready\n".utf8)) }
+      }
+      let state = try await mailbox.sync()
+      if started == revision { apply(state) }
+    } catch {
+      guard started == revision else { return }
+      if error as? PaperError == .mismatch {
+        ready = false
+        needsReset = true
+        confirming = false
+        link = .empty
+        incoming?.retire()
+        desktop.recoverDraft()
+        present()
+      } else if error as? PaperError == .storage {
+        ready = false
+        self.error = "Can’t access this store. Unlock your Mac or use the local trial."
+      } else {
+        self.error = "Can’t connect right now. We’ll keep trying."
+      }
+      render()
     }
   }
 
@@ -131,13 +164,17 @@ actor Mailbox {
 
   func render() {
     guard desktop.editor.contentView === view else { return }
-    if confirming {
+    if needsReset {
+      view.offerReset()
+    } else if confirming && connected {
       view.confirmRemoval(error: error)
     } else {
-      view.render(link, name: name, waiting: waiting, error: error)
+      view.render(
+        link, name: name, waiting: waiting, error: error, removalPending: removalPending,
+        askFriendToRemove: askFriendToRemove, confirmingReset: confirming)
     }
-    view.primary.isEnabled = ready && !editing
-    view.secondary.isEnabled = ready && !editing
+    view.primary.isEnabled = (ready || needsReset) && !editing
+    view.secondary.isEnabled = (ready || needsReset) && !editing
     if copied != nil, case .invited = link { view.primary.title = "Copied" }
   }
 
@@ -145,20 +182,30 @@ actor Mailbox {
     let previous = link
     link = state.link
     waiting = state.waiting
+    retrying = state.retrying && connected
+    heldByClock = connected ? state.heldByClock : 0
+    removalPending = state.removalPending
+    askFriendToRemove = state.askFriendToRemove
     if state.quietUntil != quietUntil {
       quietUntil = state.quietUntil
       desktop.updateQuietMenu(quietUntil)
     }
     if previous != link {
+      confirming = false
       self.error = nil
-      if let copied, NSPasteboard.general.changeCount == copied {
-        NSPasteboard.general.clearContents()
+      if let copied, board.changeCount == copied {
+        board.clearContents()
       }
       copied = nil
     }
     if let incoming, incoming.message != state.landing { incoming.retire() }
+    if !confirming, incoming == nil, let id = state.landing {
+      let arrival = Incoming(id, mailbox: mailbox, hidden: desktop.hidden)
+      incoming = arrival
+      arrival.finished = { [weak self] in self?.incoming = nil }
+      arrival.arrive(shown: state.shown, left: name == "Ash")
+    }
     guard connected else {
-      confirming = false
       caption = ""
       if previous == .active {
         desktop.recover()
@@ -178,12 +225,7 @@ actor Mailbox {
     let label = name.isEmpty ? "Friend" : name
     caption = label + (waiting ? " · Waiting · " : state.sent ? " · Sent · " : " · ")
     if desktop.state == .writing && !desktop.sending { desktop.updateCount() }
-    if incoming == nil, let id = state.landing {
-      let arrival = Incoming(id, mailbox: mailbox, hidden: desktop.hidden)
-      incoming = arrival
-      arrival.finished = { [weak self] in self?.incoming = nil }
-      arrival.arrive(shown: state.shown, left: name == "Ash")
-    }
+
   }
 
   func askToRemove() {
@@ -200,11 +242,15 @@ actor Mailbox {
     guard !editing else { return }
     confirming = false
     error = nil
+    if link == .blocked {
+      render()
+      return
+    }
     desktop.editor.contentView = desktop.sheet
     desktop.recoverDraft()
   }
 
-  func change(_ action: Mailbox.Change) {
+  func change(_ action: Mailbox.Change, pastedAt: Int? = nil) {
     guard !editing else { return }
     revision += 1
     editing = true
@@ -219,12 +265,30 @@ actor Mailbox {
         editing = false
         render()
       }
-      do { apply(try await mailbox.change(action)) } catch {
+      do {
+        let state = try await mailbox.change(action)
+        if case .startOver = action {
+          needsReset = false
+          ready = true
+        }
+        if case .join(let value) = action, let pastedAt,
+          board.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines) == value,
+          board.changeCount == pastedAt
+        {
+          board.clearContents()
+        }
+        apply(state)
+      } catch {
         switch action {
+        case .startOver:
+          needsReset = false
+          ready = false
+          self.error = "Couldn’t start over. Unlock your Mac and try again."
         case .quiet:
           desktop.updateQuietMenu(quietUntil)
           NSSound.beep()
-        case .cancel: self.error = "Couldn’t save the change. Unlock your Mac and try again."
+        case .cancel, .resetPaused:
+          self.error = "Couldn’t save the change. Unlock your Mac and try again."
         default: self.error = "That didn’t work. Check the invite or try a new one."
         }
       }
@@ -232,6 +296,14 @@ actor Mailbox {
   }
 
   func primary() {
+    if needsReset {
+      change(.startOver)
+      return
+    }
+    if link == .blocked {
+      if confirming { cancelRemoval() } else { desktop.editor.close() }
+      return
+    }
     if confirming {
       change(.cancel)
       return
@@ -239,7 +311,6 @@ actor Mailbox {
     switch link {
     case .empty: change(.invite)
     case .invited(let value):
-      let board = NSPasteboard.general
       board.clearContents()
       board.declareTypes(
         [.string, NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")], owner: nil)
@@ -248,21 +319,34 @@ actor Mailbox {
         render()
       }
     case .compare(let hash): change(.approve(hash))
-    case .blocked: change(.cancel)
     default: break
     }
   }
   func secondary() {
-    if confirming {
+    if needsReset {
+      desktop.editor.close()
+    } else if link == .blocked {
+      if confirming {
+        if let event = NSApp.currentEvent, event.type == .leftMouseUp, event.clickCount > 1 {
+          return
+        }
+        change(.resetPaused)
+      } else {
+        confirming = true
+        error = nil
+        render()
+      }
+    } else if confirming {
       cancelRemoval()
     } else if link == .empty {
-      guard let content = NSPasteboard.general.string(forType: .string) else {
+      let pastedAt = board.changeCount
+      guard let content = board.string(forType: .string) else {
         self.error = "Copy your friend’s invite first."
         render()
         return
       }
-      change(.join(content.trimmingCharacters(in: .whitespacesAndNewlines)))
-    } else {
+      change(.join(content.trimmingCharacters(in: .whitespacesAndNewlines)), pastedAt: pastedAt)
+    } else if !connected && link != .removing {
       change(.cancel)
     }
   }
