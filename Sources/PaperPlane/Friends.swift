@@ -36,8 +36,8 @@ actor Mailbox {
     guard let client else { throw PaperError.storage }
     return client
   }
-  func sync() throws -> DeliveryState {
-    try current().sync()
+  func sync() async throws -> DeliveryState {
+    try await current().sync()
     return try current().state()
   }
   func change(_ action: Change) throws -> DeliveryState {

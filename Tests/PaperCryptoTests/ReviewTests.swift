@@ -60,94 +60,94 @@ private final class Exchange {
   #expect(throws: PaperError.expired) { _ = try f.a.client.sign(q, challenge: far) }
 }
 
-@Test func activeRemovalSurvivesFullExpiredAndRejected() throws {
+@Test func activeRemovalSurvivesFullExpiredAndRejected() async throws {
   let e = try Exchange()
   try e.delivery.revoke()
   e.replies[.revoke] = [2, 3, 1]
-  try e.delivery.sync()
+  try await e.delivery.sync()
   #expect(try e.delivery.state().removalPending)
   e.now += 60
-  try e.delivery.sync()
+  try await e.delivery.sync()
   #expect(try e.delivery.state().removalPending)
   e.now += 60
-  try e.delivery.sync()
+  try await e.delivery.sync()
   #expect(try e.delivery.state().link == .empty)
   #expect(try e.delivery.state().removalPending)
   _ = try e.delivery.invite()
 }
 
-@Test func freshChallengeBeforeSuspending() throws {
+@Test func freshChallengeBeforeSuspending() async throws {
   let e = try Exchange()
   e.replies[.fetch] = [1]
-  try e.delivery.sync()
+  try await e.delivery.sync()
   #expect(e.calls == [.fetch, .fetch])
   #expect(try e.delivery.state().link == .active)
   e.replies[.fetch] = [1]
-  try e.delivery.sync()
+  try await e.delivery.sync()
   #expect(try e.delivery.state().link == .active)
   e.replies[.fetch] = [1, 1]
-  try e.delivery.sync()
+  try await e.delivery.sync()
   #expect(try e.delivery.state().link == .blocked)
 }
 
-@Test func malformedBackoff() throws {
+@Test func malformedBackoff() async throws {
   let e = try Exchange()
   e.malformed = true
-  try e.delivery.sync()
+  try await e.delivery.sync()
   #expect(try e.delivery.state().waiting)
   e.malformed = false
-  try e.delivery.sync()
+  try await e.delivery.sync()
   #expect(e.calls.isEmpty)
   e.now += 2
-  try e.delivery.sync()
+  try await e.delivery.sync()
   #expect(e.calls == [.fetch])
   #expect(try !e.delivery.state().waiting)
 }
 
-@Test func independentTransferBackoff() throws {
+@Test func independentTransferBackoff() async throws {
   let e = try Exchange()
   e.replies = [.enqueue: [2], .acknowledge: [2]]
   e.notes = try [e.note(), e.note(), e.note()]
   try e.delivery.send("fixture")
-  try e.delivery.sync()
-  try e.delivery.sync()
-  try e.delivery.sync()
+  try await e.delivery.sync()
+  try await e.delivery.sync()
+  try await e.delivery.sync()
   #expect(e.calls.filter { $0 == .fetch }.count == 3)
   #expect(e.calls.filter { $0 == .enqueue }.count == 1)
   #expect(e.calls.filter { $0 == .acknowledge }.count == 1)
   #expect(try e.delivery.state().landing != nil)
   e.now += 60
-  try e.delivery.sync()
+  try await e.delivery.sync()
   #expect(try e.delivery.state().sent)
 }
 
-@Test func authenticatedInvalidContentIsDiscarded() throws {
+@Test func authenticatedInvalidContentIsDiscarded() async throws {
   let e = try Exchange()
   let p = try e.friends.b.client.load(e.friends.id)
   let good = try e.note()
   let invalid = try p.local.seal(
     Data(count: 1026), header: e.note().bytes.part(0, 118), peer: #require(p.remote))
   e.notes = [invalid, invalid, good]
-  try e.delivery.sync()
+  try await e.delivery.sync()
   #expect(e.calls.last == .acknowledge)
   #expect(try e.delivery.state().landing == nil)
-  try e.delivery.sync()
-  try e.delivery.sync()
+  try await e.delivery.sync()
+  try await e.delivery.sync()
   #expect(try e.delivery.state().landing == good.bytes.part(86, 102))
 }
 
-@Test func unauthenticatedContentNeverAcknowledged() throws {
+@Test func unauthenticatedContentNeverAcknowledged() async throws {
   let e = try Exchange()
   e.notes = try [changed(e.note(), 200), e.note()]
-  try e.delivery.sync()
+  try await e.delivery.sync()
   #expect(!e.calls.contains(.acknowledge))
   e.now += 2
-  try e.delivery.sync()
+  try await e.delivery.sync()
   #expect(try e.delivery.state().landing != nil)
   #expect(e.calls.filter { $0 == .acknowledge }.count == 1)
 }
 
-@Test func correctedClockRestoresWork() throws {
+@Test func correctedClockRestoresWork() async throws {
   var ledger = Ledger()
   ledger.landings = [500, 501, 502]
   ledger.retryAt = 500
@@ -158,7 +158,7 @@ private final class Exchange {
   try e.delivery.send("fixture")
   e.now -= 3600
   e.notes = try [e.note()]
-  try e.delivery.sync()
+  try await e.delivery.sync()
   #expect(try e.delivery.state().landing != nil)
 }
 
@@ -168,12 +168,10 @@ private final class Exchange {
   let d = try Delivery(directory: dir, keys: MemoryKeys())
   _ = try d.invite()
   var cancelled = false
-  d.post = { frame in
-    if frame.kind == .challengeRequest {
-      return try .challenge(now: UInt64(Date().timeIntervalSince1970))
-    }
-    cancelled = frame.bytes[22] == RelayOperation.cancel.rawValue
-    return try .result(.cancel, status: 0)
+  d.cancel = { job in
+    let now = UInt64(Date().timeIntervalSince1970)
+    let signed = try? job.sign(.challenge(now: now), now: now)
+    cancelled = signed?.bytes[22] == RelayOperation.cancel.rawValue
   }
   try d.revoke()
   #expect(cancelled)
@@ -183,7 +181,7 @@ private final class Exchange {
   _ = try d.invite()
 }
 
-@Test func cancelledClaimsAndLostRelay() throws {
+@Test func cancelledClaimsAndLostRelay() async throws {
   guard let address = ProcessInfo.processInfo.environment["PAPER_TEST_RELAY"] else { return }
   let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   defer { try? FileManager.default.removeItem(at: root) }
@@ -195,34 +193,34 @@ private final class Exchange {
   for scenario in 0..<3 {
     let inviter = try mac()
     let invite = try inviter.invite()
-    if scenario != 1 { try inviter.sync() }
+    if scenario != 1 { try await inviter.sync() }
     if scenario == 2 {
       let first = try mac()
       try first.join(invite)
-      try first.sync()
+      try await first.sync()
     }
     let other = try mac()
     try other.join(invite)
-    if scenario != 0 { try other.sync() }
+    if scenario != 0 { try await other.sync() }
     try other.revoke()
-    try other.sync()
+    try await other.sync()
     #expect(try other.state().link == .empty)
     if try other.state().link == .empty { _ = try other.invite() }
   }
   let e = try Exchange()
   e.now = UInt64(Date().timeIntervalSince1970)
   e.delivery.post = try Relay(address).post
-  try e.delivery.sync()
+  try await e.delivery.sync()
   #expect(try e.delivery.state().link == .blocked)
   try e.delivery.revoke()
-  try e.delivery.sync()
+  try await e.delivery.sync()
   #expect(try e.delivery.state().link == .empty)
 }
 
-@Test func challengeFailuresDoNotEndFriendships() throws {
+@Test func challengeFailuresDoNotEndFriendships() async throws {
   let e = try Exchange()
   e.delivery.post = { _ in try .result(.fetch, status: 1) }
-  try e.delivery.sync()
+  try await e.delivery.sync()
   #expect(try e.delivery.state().link == .active)
   e.now += 60
   let now = e.now
@@ -230,58 +228,58 @@ private final class Exchange {
     if frame.kind == .challengeRequest { return try .challenge(now: now) }
     return try .result(.fetch, status: 3)
   }
-  try e.delivery.sync()
+  try await e.delivery.sync()
   #expect(try e.delivery.state().link == .active)
   try e.delivery.revoke()
   e.delivery.post = { _ in try .result(.fetch, status: 1) }
-  try e.delivery.sync()
+  try await e.delivery.sync()
   #expect(try e.delivery.state().removalPending)
 }
 
-@Test func correctedRetryRestoresFetching() throws {
+@Test func correctedRetryRestoresFetching() async throws {
   let e = try Exchange()
   e.now += 3600
   e.malformed = true
-  try e.delivery.sync()
+  try await e.delivery.sync()
   e.malformed = false
   e.now -= 3600
   e.notes = try [e.note()]
-  try e.delivery.sync()
+  try await e.delivery.sync()
   #expect(try e.delivery.state().landing != nil)
 }
 
-@Test func expiredAcknowledgementClearsWaiting() throws {
+@Test func expiredAcknowledgementClearsWaiting() async throws {
   let e = try Exchange()
   e.notes = [try e.note()]
   e.replies[.acknowledge] = [2]
-  try e.delivery.sync()
+  try await e.delivery.sync()
   #expect(try e.delivery.state().waiting)
   e.now += 604800
-  try e.delivery.sync()
+  try await e.delivery.sync()
   #expect(try !e.delivery.state().waiting)
 }
 
-@Test func silentRelayStopsAfterOneTimeout() throws {
+@Test func silentRelayStopsAfterOneTimeout() async throws {
   guard let address = ProcessInfo.processInfo.environment["PAPER_TEST_SILENT"] else { return }
   let e = try Exchange()
   e.notes = [try e.note()]
   e.replies[.acknowledge] = [2]
-  try e.delivery.sync()
+  try await e.delivery.sync()
   e.now += 60
   try e.delivery.send("fixture")
   let relay = try Relay(address)
   var posts = 0
   e.delivery.post = { frame in
     posts += 1
-    return try relay.post(frame)
+    return try await relay.post(frame)
   }
   let start = ContinuousClock.now
-  try e.delivery.sync()
+  try await e.delivery.sync()
   #expect(start.duration(to: .now) < .seconds(5))
   #expect(posts == 1)
 }
 
-@Test(arguments: [3600, 86400]) func clockAheadKeepsOrder(offset: UInt64) throws {
+@Test(arguments: [3600, 86400]) func clockAheadKeepsOrder(offset: UInt64) async throws {
   let e = try Exchange()
   let base = e.now
   e.now += offset
@@ -296,73 +294,73 @@ private final class Exchange {
     if frame.kind == .request && frame.bytes[22] == RelayOperation.enqueue.rawValue {
       sent.append(frame.bytes.number(172) - base)
     }
-    return try post(frame)
+    return try await post(frame)
   }
-  try e.delivery.sync()
-  try e.delivery.sync()
+  try await e.delivery.sync()
+  try await e.delivery.sync()
   #expect(sent == [0, 1])
   #expect(try e.delivery.state().heldByClock == 1)
   #expect(try !e.delivery.state().retrying)
   e.now = base + offset - 120
-  try e.delivery.sync()
+  try await e.delivery.sync()
   #expect(sent == [0, 1, offset])
   #expect(try e.delivery.state().heldByClock == 0)
 }
 
-@Test func suspendedReadsAndRecovers() throws {
+@Test func suspendedReadsAndRecovers() async throws {
   let e = try Exchange()
   e.notes = [try e.note()]
-  try e.delivery.sync()
+  try await e.delivery.sync()
   let id = try #require(e.delivery.state().landing)
   e.replies = [.enqueue: [1], .fetch: [1, 1]]
   try e.delivery.send("fixture")
-  try e.delivery.sync()
+  try await e.delivery.sync()
   #expect(try e.delivery.state().link == .blocked)
   #expect(try e.delivery.state().landing == id)
   let count = e.calls.count
   e.now += 59
-  try e.delivery.sync()
+  try await e.delivery.sync()
   #expect(e.calls.count == count)
   e.now += 1
-  try e.delivery.sync()
+  try await e.delivery.sync()
   #expect(try e.delivery.state().link == .active)
   #expect(Array(e.calls.dropFirst(count)) == [.fetch])
-  try e.delivery.sync()
+  try await e.delivery.sync()
   #expect(try e.delivery.state().sent)
 }
 
-@Test func suspendedNotesRemainReadable() throws {
+@Test func suspendedNotesRemainReadable() async throws {
   let e = try Exchange()
   e.notes = [try e.note()]
-  try e.delivery.sync()
+  try await e.delivery.sync()
   let id = try #require(e.delivery.state().landing)
   try e.delivery.landed(id)
   e.replies[.fetch] = [1, 1, 1, 1]
-  try e.delivery.sync()
+  try await e.delivery.sync()
   _ = try e.delivery.read(id)
   try e.delivery.dismiss(id)
   e.now += 60
-  try e.delivery.sync()
+  try await e.delivery.sync()
   #expect(try e.delivery.state().link == .blocked)
   #expect(throws: PaperError.invalidState) { try e.delivery.send("fixture") }
 }
 
-@Test func rejectedActiveRemovalRetries() throws {
+@Test func rejectedActiveRemovalRetries() async throws {
   let e = try Exchange()
   try e.delivery.revoke()
   e.replies[.revoke] = [1, 1, 1]
-  try e.delivery.sync()
-  try e.delivery.sync()
+  try await e.delivery.sync()
+  try await e.delivery.sync()
   #expect(e.calls == [.revoke])
   e.now += 2
-  try e.delivery.sync()
+  try await e.delivery.sync()
   #expect(e.calls == [.revoke, .revoke])
   e.now += 604798
-  try e.delivery.sync()
+  try await e.delivery.sync()
   #expect(e.calls.count == 2)
 }
 
-@Test func failureSkipsOldRemovalUntilNextSync() throws {
+@Test func failureSkipsOldRemovalUntilNextSync() async throws {
   let e = try Exchange()
   try e.delivery.revoke()
   _ = try e.delivery.invite()
@@ -371,18 +369,18 @@ private final class Exchange {
     calls += 1
     throw RelayFailure.offline
   }
-  try e.delivery.sync()
+  try await e.delivery.sync()
   #expect(calls == 1)
   #expect(try e.delivery.state().removalPending)
-  try e.delivery.sync()
+  try await e.delivery.sync()
   #expect(calls == 2)
 }
 
-@Test func rejectedSendStillFetches() throws {
+@Test func rejectedSendStillFetches() async throws {
   let e = try Exchange()
   try e.delivery.send("fixture")
   e.notes = [try e.note()]
   e.replies[.enqueue] = [1]
-  try e.delivery.sync()
+  try await e.delivery.sync()
   #expect(try e.delivery.state().landing != nil)
 }

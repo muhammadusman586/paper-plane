@@ -297,19 +297,25 @@ private func temporary(_ test: (URL) throws -> Void) throws {
   }
 }
 
-@Test func resetRevokesReadableIdentity() throws {
-  try temporary { root in
+private func workspace(_ test: (URL) async throws -> Void) async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  try await test(root)
+}
+
+@Test func resetRevokesReadableIdentity() async throws {
+  try await workspace { root in
     let f = try Friends()
     let keys = MemoryKeys()
     do {
       let journal = try Journal(root, vault: keys, clock: { f.a.now })
       try journal.save(#require(f.a.keys.load(f.id)), for: f.id)
     }
-    try temporary { other in
+    try await workspace { other in
       do {
         let first = try Delivery(directory: other, keys: keys, startOver: true, clock: { f.a.now })
         first.post = { _ in try .result(.revoke, status: 1) }
-        try first.sync()
+        try await first.sync()
         #expect(try first.state().removalPending)
       }
       let reset = try Delivery(directory: other, keys: keys, clock: { f.a.now + 5 })
@@ -320,7 +326,7 @@ private func temporary(_ test: (URL) throws -> Void) throws {
         revoked = true
         return try .result(.revoke, status: 0)
       }
-      try reset.sync()
+      try await reset.sync()
       #expect(revoked)
     }
   }

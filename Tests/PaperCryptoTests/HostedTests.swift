@@ -3,7 +3,7 @@ import Testing
 
 @testable import PaperCrypto
 
-@Test func hostedAcrossOneRouter() throws {
+@Test func hostedAcrossOneRouter() async throws {
   guard let loopback = ProcessInfo.processInfo.environment["PAPER_TEST_EDGE"] else { return }
   let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   defer { try? FileManager.default.removeItem(at: dir) }
@@ -21,31 +21,31 @@ import Testing
   var refused = false
   do { try local.join(invite) } catch PaperError.malformed { refused = true }
   try #require(refused)
-  try a.sync()
+  try await a.sync()
   try b.join(invite)
-  try b.sync()
-  try a.sync()
-  try b.sync()
+  try await b.sync()
+  try await a.sync()
+  try await b.sync()
   guard case .compare(let left) = try a.state().link,
     case .compare(let right) = try b.state().link, left == right
   else { throw PaperError.authentication }
   try a.approve(left)
   try b.approve(right)
-  try a.sync()
-  try b.sync()
-  try a.sync()
+  try await a.sync()
+  try await b.sync()
+  try await a.sync()
   try a.send("fixture")
-  try a.sync()
-  try b.sync()
+  try await a.sync()
+  try await b.sync()
   let id = try #require(try b.state().landing)
   try b.landed(id)
   let matches = try b.read(id) == "fixture"
   #expect(matches)
   try b.dismiss(id)
-  try b.sync()
+  try await b.sync()
   #expect(try b.state().landing == nil)
   try b.revoke()
-  try b.sync()
-  try a.sync()
+  try await b.sync()
+  try await a.sync()
   #expect(try a.state().link == .blocked)
 }

@@ -1,0 +1,57 @@
+import Foundation
+import Testing
+
+@testable import PaperCrypto
+@testable import PaperPlane
+
+@Test func slowConnectionLeavesMailboxUsable() async throws {
+  guard let address = ProcessInfo.processInfo.environment["PAPER_TEST_SLOW"] else { return }
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  func probe(_ path: String) async throws -> String {
+    let (data, _) = try await URLSession.shared.data(from: URL(string: address + path)!)
+    return String(decoding: data, as: UTF8.self)
+  }
+  let a = Mailbox(directory: root.appendingPathComponent("a"), trial: true, address: address)
+  let b = Mailbox(directory: root.appendingPathComponent("b"), trial: true, address: address)
+  _ = try await a.load()
+  _ = try await b.load()
+  _ = try await a.change(.invite)
+  guard case .invited(let invite) = try await a.sync().link else { throw PaperError.invalidState }
+  _ = try await b.change(.join(invite))
+  _ = try await b.sync()
+  guard case .compare(let hash) = try await a.sync().link else { throw PaperError.invalidState }
+  _ = try await b.sync()
+  _ = try await a.change(.approve(hash))
+  _ = try await b.change(.approve(hash))
+  _ = try await a.sync()
+  _ = try await b.sync()
+  _ = try await a.sync()
+  try await b.send("fixture")
+  _ = try await b.sync()
+  let id = try #require(try await a.sync().landing)
+  try await a.landed(id)
+  _ = try await probe("/delay")
+  let pending = Task { try await a.sync() }
+  try await Task.sleep(for: .milliseconds(200))
+  #expect(try await probe("/count") == "1")
+  let start = ContinuousClock.now
+  let matches = try await a.read(id) == "fixture"
+  #expect(matches)
+  try await a.dismiss(id)
+  try await a.send("fixture")
+  #expect(try await a.load().waiting)
+  _ = try await a.change(.cancel)
+  #expect(start.duration(to: .now) < .milliseconds(500))
+  let after = try await pending.value
+  #expect(after.link == .empty)
+  #expect(after.landing == nil)
+  #expect(!after.waiting)
+  _ = try await a.change(.invite)
+  _ = try await a.sync()
+  let cancel = ContinuousClock.now
+  _ = try await a.change(.cancel)
+  #expect(cancel.duration(to: .now) < .milliseconds(500))
+  try await Task.sleep(for: .milliseconds(2400))
+  #expect(try await probe("/cancelled") == "true")
+}
