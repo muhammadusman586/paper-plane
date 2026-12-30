@@ -1,6 +1,32 @@
 # Paper Plane
 
-Write a note, fold it and throw it across your Mac. [The plan](docs/PLAN.md) covers future sharing.
+Write a note, fold it and throw it onto a friend's screen.
+
+![A short note ready to fold, and the folded paper plane](docs/guide/paper-plane.png)
+
+[The plan](docs/PLAN.md) covers what comes next.
+
+## Install
+
+Each of you needs a Mac with macOS 14 or later, Apple silicon or Intel. The [install guide](docs/INSTALL.md) covers opening the app, pairing, updates and removal. It is also inside the zip as `Install Guide.html`.
+
+To make the zip for a friend, use Swift 6 and the address of the online relay.
+
+```sh
+PAPER_RELAY_URL=https://relay.example.com ./build-app.sh
+```
+
+This makes `dist/Paper-Plane-1.0.zip`. Both of you install that same zip. Without an address you get `dist/Paper-Plane-1.0-practice.zip`, which works on one Mac only. Do not send that one.
+
+### Limits
+
+- The online relay is not running yet, so two Macs cannot pair until it is. It is built for Cloudflare Workers and needs a Cloudflare account.
+- Apple has not signed or checked the app, so macOS blocks it the first time. The guide shows how to open it.
+- Both people need the app, and it must be open to catch a plane.
+- Sent means the relay accepted the note. It does not mean your friend read it.
+- The app does not update itself or open at login.
+
+Apple signing is optional for now. It would remove the first-time block and costs [99 USD a year](https://developer.apple.com/programs/whats-included/). It needs a Developer ID certificate and a check by Apple for each version.
 
 ## Two copies on one Mac
 
@@ -41,7 +67,7 @@ On macOS 14 or newer with a Swift 6 toolchain, run this from the repository root
 ./build-app.sh --run
 ```
 
-This builds and opens an ad hoc signed `.build/Paper Plane.app`. Nothing is installed. Omit `--run` to build only. Run `swift test` for the tests.
+This builds and opens an ad hoc signed `dist/Paper Plane.app`. Nothing is installed. Omit `--run` to build only. Run `scripts/make-icon.sh` to draw the icon again. Run `swift test` for the tests.
 
 Write up to 120 characters. The type shrinks for longer notes. If even the smallest type cannot fit all the lines, line breaks become spaces.
 
