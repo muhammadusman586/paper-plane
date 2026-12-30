@@ -27,6 +27,17 @@ import Testing
   _ = try await a.sync()
   _ = try await b.sync()
   _ = try await a.sync()
+  _ = try await probe("/reset")
+  let now = ContinuousClock.now
+  for seconds in 0..<14 { _ = try await a.poll(at: now.advanced(by: .seconds(seconds))) }
+  #expect(try await probe("/count") == "1")
+  _ = try await a.poll(at: now.advanced(by: .seconds(14)))
+  #expect(try await probe("/count") == "2")
+  #expect(try await probe("/sockets") == "1")
+  _ = try await probe("/redirect")
+  let refused = try await a.sync()
+  #expect(refused.retrying)
+  try await Task.sleep(for: .seconds(2))
   try await b.send("fixture")
   _ = try await b.sync()
   let id = try #require(try await a.sync().landing)

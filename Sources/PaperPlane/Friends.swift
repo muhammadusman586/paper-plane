@@ -15,6 +15,7 @@ actor Mailbox {
   private let keys: KeyStorage
   private let address: String
   private var client: Delivery?
+  private var nextPoll: ContinuousClock.Instant?
   static func address(info: [String: Any], env: [String: String]) -> String {
     if let value = info["PaperRelayURL"] { return value as? String ?? "" }
     return env["PAPER_RELAY"] ?? "http://127.0.0.1:8787"
@@ -40,7 +41,18 @@ actor Mailbox {
     try await current().sync()
     return try current().state()
   }
+  func poll(at now: ContinuousClock.Instant = .now) async throws -> DeliveryState {
+    let state = try current().state()
+    if state.link == .active {
+      if let nextPoll, now < nextPoll { return state }
+      nextPoll = now.advanced(by: .seconds(14))
+    } else {
+      nextPoll = nil
+    }
+    return try await sync()
+  }
   func change(_ action: Change) throws -> DeliveryState {
+    nextPoll = nil
     switch action {
     case .startOver: return try load(startOver: true)
     case .invite: _ = try current().invite()
@@ -56,7 +68,10 @@ actor Mailbox {
     }
     return try current().state()
   }
-  func send(_ text: String) throws { try current().send(text) }
+  func send(_ text: String) throws {
+    try current().send(text)
+    nextPoll = nil
+  }
   func landed(_ id: Data) throws { try current().landed(id) }
   func read(_ id: Data) throws -> String { try current().read(id) }
   func dismiss(_ id: Data) throws { try current().dismiss(id) }
@@ -135,7 +150,7 @@ actor Mailbox {
         apply(state)
         if !name.isEmpty { FileHandle.standardOutput.write(Data("ready\n".utf8)) }
       }
-      let state = try await mailbox.sync()
+      let state = try await mailbox.poll()
       if started == revision { apply(state) }
     } catch {
       guard started == revision else { return }

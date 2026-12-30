@@ -10,9 +10,25 @@ let relay, edge, backend;
 let delayed = false;
 let cancelled = false;
 let syncs = 0;
+let redirect = false;
+const sockets = new Set();
 
 const slow = createServer(async (req, res) => {
   try {
+    if (req.url === "/reset") {
+      syncs = 0;
+      sockets.clear();
+      return res.end();
+    }
+    if (req.url === "/sockets") return res.end(String(sockets.size));
+    if (req.url === "/redirect") {
+      redirect = true;
+      return res.end();
+    }
+    if (redirect) {
+      redirect = false;
+      return res.writeHead(307, { Location: "/" }).end();
+    }
     if (req.url === "/delay") {
       delayed = true;
       syncs = 0;
@@ -20,8 +36,7 @@ const slow = createServer(async (req, res) => {
     }
     if (req.url === "/count") return res.end(String(syncs));
     if (req.url === "/cancelled") return res.end(String(cancelled));
-    if (req.url === "/redirect")
-      return res.writeHead(307, { Location: "/" }).end();
+    sockets.add(req.socket);
     const chunks = [];
     for await (const c of req) chunks.push(c);
     const body = Buffer.concat(chunks);
