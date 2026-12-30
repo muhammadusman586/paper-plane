@@ -25,3 +25,10 @@ func disposableLoginItem() throws {
   let deleted = try store.load(account) == nil
   #expect(deleted)
 }
+
+@Test func keychainFailuresAreNotMissingItems() {
+  #expect(KeyAccessError(errSecAuthFailed) == .refused)
+  #expect(KeyAccessError(errSecUserCanceled) == .cancelled)
+  #expect(KeyAccessError(errSecInteractionNotAllowed) == .locked)
+  #expect(KeyAccessError(errSecNotAvailable) == .unavailable)
+}

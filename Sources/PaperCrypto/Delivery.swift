@@ -267,6 +267,8 @@ public final class Delivery {
     guard (previous?.at ?? 0) <= clock() else { return }
     do {
       try await work()
+    } catch let error as KeyAccessError {
+      throw error
     } catch is CancellationError { throw CancellationError() } catch let error as PaperError
       where error == .storage || error == .mismatch
     {

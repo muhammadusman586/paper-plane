@@ -124,9 +124,11 @@ final class Journal: KeyStorage, Inbox {
   private let vault: KeyStorage
   private let slot: Data
   private var db: OpaquePointer?
+  private let ownership: FileHandle
   private let clock: () -> UInt64
   private var marker: Marker?
   private(set) var ledger = Ledger()
+  private var accessFailure: KeyAccessError?
   private var ready = false
   private var damaged = false
 
@@ -146,7 +148,27 @@ final class Journal: KeyStorage, Inbox {
     values.isExcludedFromBackup = true
     try root.setResourceValues(values)
     let file = root.appendingPathComponent("delivery.sqlite")
+    let lock = Darwin.open(
+      file.path + ".lock", O_RDWR | O_CREAT | O_EXLOCK | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW, 0o600)
+    guard lock >= 0 else { throw PaperError.storage }
+    ownership = FileHandle(fileDescriptor: lock, closeOnDealloc: true)
     let initial = try vault.load(slot)
+    let staged = file.appendingPathExtension("reset")
+    if FileManager.default.fileExists(atPath: staged.path) {
+      do {
+        try open(staged)
+        try restore(initial)
+      } catch PaperError.mismatch {
+        sqlite3_close(db)
+        db = nil
+        damaged = false
+        try FileManager.default.removeItem(at: staged)
+      }
+      if ready {
+        try installReset(staged, at: file)
+        return
+      }
+    }
     do {
       try open(file)
       if initial == nil, try snapshot(0) == nil {
@@ -156,26 +178,36 @@ final class Journal: KeyStorage, Inbox {
         }
         ready = true
         try commit(ledger, pair: nil)
+      } else {
+        try restore(initial)
       }
-      try recover()
     } catch PaperError.mismatch where startOver {
-      guard try vault.load(slot) == initial else { throw PaperError.storage }
       let replacement = resetLedger(initial)
       if damaged {
         sqlite3_close(db)
         db = nil
-        for suffix in ["-wal", "-shm", "-journal"] {
-          let path = file.path + suffix
-          if FileManager.default.fileExists(atPath: path) {
-            try FileManager.default.removeItem(atPath: path)
-          }
-        }
-        try Data().write(to: file, options: .atomic)
-        try open(file)
+        try open(staged)
+        ready = true
+        try commit(replacement, pair: nil)
+        try installReset(staged, at: file)
+      } else {
+        ready = true
+        try commit(replacement, pair: nil)
       }
-      ready = true
-      try commit(replacement, pair: nil)
     }
+  }
+
+  private func installReset(_ staged: URL, at file: URL) throws {
+    sqlite3_close(db)
+    db = nil
+    for suffix in ["-wal", "-shm", "-journal"] {
+      let path = file.path + suffix
+      if FileManager.default.fileExists(atPath: path) {
+        try FileManager.default.removeItem(atPath: path)
+      }
+    }
+    guard rename(staged.path, file.path) == 0 else { throw PaperError.storage }
+    try open(file)
   }
 
   private func resetLedger(_ stored: Data?) -> Ledger {
@@ -185,6 +217,7 @@ final class Journal: KeyStorage, Inbox {
       fresh.askFriendToRemove = true
       return fresh
     }
+    if marker.generation < UInt64.max - 1 { fresh.generation = marker.generation }
     guard let value = marker.pair else { return fresh }
     guard let old = try? decoder.decode(Pair.self, from: value),
       old.registration.count == 112, old.role <= 1
@@ -265,16 +298,30 @@ final class Journal: KeyStorage, Inbox {
     }
   }
 
+  private func suspend(_ error: KeyAccessError) {
+    accessFailure = error
+    marker = nil
+    ready = false
+  }
+
   func recover() throws {
-    guard let stored = try vault.load(slot),
+    if let accessFailure { throw accessFailure }
+    do {
+      if ready {
+        try vault.checkAccess()
+      } else {
+        try restore(vault.load(slot))
+      }
+    } catch let error as KeyAccessError {
+      suspend(error)
+      throw error
+    }
+  }
+
+  private func restore(_ stored: Data?) throws {
+    guard let stored,
       let current = try? PropertyListDecoder().decode(Marker.self, from: stored)
     else { throw PaperError.mismatch }
-    if ready, current.generation == marker?.generation, current.digest == marker?.digest,
-      current.pair == marker?.pair
-    {
-      return
-    }
-    ready = false
     let pending = try snapshot(1)
     let replay = pending?.hash256 == current.digest
     let data = try replay ? pending : snapshot(0)
@@ -303,10 +350,14 @@ final class Journal: KeyStorage, Inbox {
     }
     let change = Marker(generation: next.generation, digest: data.hash256, pair: pair)
     ready = false
+    marker = nil
     try prepare(data)
     let encoded = try PropertyListEncoder().encode(change)
     do {
       try vault.save(encoded, for: slot)
+    } catch let error as KeyAccessError {
+      suspend(error)
+      throw error
     } catch {
       guard try vault.load(slot) == encoded else { throw error }
     }
