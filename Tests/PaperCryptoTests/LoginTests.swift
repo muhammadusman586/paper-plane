@@ -29,6 +29,6 @@ func disposableLoginItem() throws {
 @Test func keychainFailuresAreNotMissingItems() {
   #expect(KeyAccessError(errSecAuthFailed) == .refused)
   #expect(KeyAccessError(errSecUserCanceled) == .cancelled)
-  #expect(KeyAccessError(errSecInteractionNotAllowed) == .locked)
+  #expect(KeyAccessError(errSecInteractionNotAllowed) == .unavailable)
   #expect(KeyAccessError(errSecNotAvailable) == .unavailable)
 }

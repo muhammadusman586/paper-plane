@@ -29,10 +29,15 @@ actor Mailbox {
   func load(startOver: Bool = false) throws -> DeliveryState {
     if startOver { client = nil }
     if client == nil {
+      try keys.checkAccess()
       client = try Delivery(
         directory: directory, keys: keys, address: address, startOver: startOver)
     }
     return try current().state()
+  }
+  func resumeIfUnlocked() throws -> DeliveryState? {
+    do { try keys.checkAccess() } catch KeyAccessError.locked { return nil }
+    return try change(.retry)
   }
   private func current() throws -> Delivery {
     guard let client else { throw PaperError.storage }
@@ -145,14 +150,22 @@ actor Mailbox {
   }
 
   func refresh() async {
-    guard !editing, !needsReset, accessProblem == nil, !refreshing else { return }
+    guard !editing, !needsReset, !refreshing else { return }
+    if let accessProblem, accessProblem != .locked { return }
     refreshing = true
     defer { refreshing = false }
     let started = revision
     do {
       if !ready {
-        let state = try await mailbox.load()
+        let state: DeliveryState
+        if accessProblem == .locked {
+          guard let resumed = try await mailbox.resumeIfUnlocked() else { return }
+          state = resumed
+        } else {
+          state = try await mailbox.load()
+        }
         guard started == revision else { return }
+        accessProblem = nil
         ready = true
         self.error = nil
         if state.link != .empty && state.link != .active { present() }
@@ -345,6 +358,7 @@ actor Mailbox {
 
   func primary() {
     if accessProblem != nil {
+      guard !refreshing else { return }
       change(.retry)
       return
     }

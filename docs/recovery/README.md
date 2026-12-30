@@ -2,7 +2,7 @@
 
 Choose a 390 px preview to open the 1280 px picture. These are offscreen AppKit views with sample text. The first row shows the previous message in Add Friend.
 
-If the Mac asks for permission after an update, choose Allow to let Paper Plane open its keys. If you deny or cancel, Paper Plane stops asking. **Try again** makes one new attempt. **Not now** closes the window. Reopen it from Add Friend. If the keys are locked, unlock your Mac first. None of these messages offers Start over or erases notes.
+If the Mac asks for permission after an update, choose **Always Allow** to let Paper Plane open its keys. If you deny or cancel, Paper Plane stops asking. **Try again** makes one new attempt. **Not now** closes the window. Reopen it from Add Friend. If the keys are locked, Paper Plane checks only the lock status and tries again automatically when you unlock your Mac. None of these messages offers Start over or erases notes.
 
 | Screen                       | Light                                                                                                    | Dark                                                                                                  |
 | ---------------------------- | -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |

@@ -8,7 +8,6 @@ public enum KeyAccessError: Error {
     switch status {
     case errSecAuthFailed: self = .refused
     case errSecUserCanceled: self = .cancelled
-    case errSecInteractionNotAllowed: self = .locked
     default: self = .unavailable
     }
   }

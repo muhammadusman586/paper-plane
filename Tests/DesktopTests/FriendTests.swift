@@ -517,7 +517,7 @@ private final class CountingKeys: KeyStorage, Sendable {
     }
   }
   func checkAccess() throws {
-    if let failure = state.withLock({ $0.failure }) { throw failure }
+    if state.withLock({ $0.failure == .locked }) { throw KeyAccessError.locked }
   }
   func save(_ value: Data, for id: Data) throws {
     try state.withLock {
@@ -528,7 +528,7 @@ private final class CountingKeys: KeyStorage, Sendable {
   func remove(_ id: Data) { state.withLock { $0.marker = nil } }
 }
 
-@MainActor @Test(arguments: [KeyAccessError.refused, .cancelled, .locked, .unavailable])
+@MainActor @Test(arguments: [KeyAccessError.refused, .cancelled, .unavailable])
 func refusedKeyAccessPausesRefresh(_ problem: KeyAccessError) async throws {
   _ = NSApplication.shared
   let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -555,9 +555,9 @@ func refusedKeyAccessPausesRefresh(_ problem: KeyAccessError) async throws {
   let message = friends.view.detail.stringValue
   #expect(!message.contains("store") && !message.contains("local trial"))
   switch problem {
-  case .refused: #expect(message.contains("Choose Allow"))
+  case .refused: #expect(message.contains("Choose Always Allow"))
   case .cancelled: #expect(message.contains("cancelled"))
-  case .locked: #expect(message.contains("Unlock your Mac"))
+  case .locked: Issue.record("Unexpected lock")
   case .unavailable: #expect(message.contains("other copy"))
   }
   #expect(keys.state.withLock { $0.marker == initial })
@@ -567,6 +567,8 @@ func refusedKeyAccessPausesRefresh(_ problem: KeyAccessError) async throws {
   #expect(!friends.ready && !friends.needsReset)
   #expect(keys.state.withLock { $0.reads == 2 && $0.marker == initial })
   keys.state.withLock { $0.failure = nil }
+  for _ in 0..<30 { await friends.refresh() }
+  #expect(!friends.ready && keys.state.withLock { $0.reads == 2 })
   friends.primary()
   await friends.changing?.value
   #expect(friends.ready && !friends.needsReset)
@@ -598,7 +600,8 @@ func refusedKeyAccessPausesRefresh(_ problem: KeyAccessError) async throws {
   #expect(keys.state.withLock { $0.reads == 2 })
 }
 
-@MainActor @Test func lockWhileOpenRequiresRetry() async throws {
+@MainActor @Test(arguments: [true, false])
+func lockRecoversAutomatically(atLaunch: Bool) async throws {
   _ = NSApplication.shared
   let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   defer { try? FileManager.default.removeItem(at: root) }
@@ -608,15 +611,14 @@ func refusedKeyAccessPausesRefresh(_ problem: KeyAccessError) async throws {
   desktop.configure()
   let friends = Friends(desktop, environment: ["PAPER_TRIAL_DIR": root.path], vault: keys)
   desktop.friends = friends
-  await friends.refresh()
+  if !atLaunch { await friends.refresh() }
+  let before = atLaunch ? 0 : 1
   keys.state.withLock { $0.failure = .locked }
-  await friends.refresh()
-  keys.state.withLock { $0.failure = nil }
   for _ in 0..<30 { await friends.refresh() }
   #expect(!friends.ready && !friends.needsReset)
   #expect(friends.view.detail.stringValue.contains("Unlock your Mac"))
-  #expect(keys.state.withLock { $0.reads == 1 })
-  friends.primary()
-  await friends.changing?.value
-  #expect(friends.ready && keys.state.withLock { $0.reads == 2 })
+  #expect(keys.state.withLock { $0.reads == before })
+  keys.state.withLock { $0.failure = nil }
+  for _ in 0..<30 { await friends.refresh() }
+  #expect(friends.ready && keys.state.withLock { $0.reads == before + 1 })
 }
