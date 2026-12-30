@@ -16,18 +16,25 @@ public final class MemoryKeys: KeyStorage {
 }
 
 public final class KeychainKeys: KeyStorage {
-  public init() {}
-  private func query(_ id: Data) -> [String: Any] {
-    [
+  private let service: String
+  public init() { service = "paper-plane.v1" }
+  init(service: String) { self.service = service }
+  private func query(_ id: Data) throws -> [String: Any] {
+    var flags: SecKeychainStatus = 0
+    guard SecKeychainGetStatus(nil, &flags) == errSecSuccess, flags & kSecUnlockStateStatus != 0
+    else {
+      throw PaperError.storage
+    }
+    return [
       kSecClass as String: kSecClassGenericPassword,
-      kSecAttrService as String: "paper-plane.v1",
+      kSecAttrService as String: service,
       kSecAttrAccount as String: id.urlString,
-      kSecUseDataProtectionKeychain as String: true,
+      kSecUseDataProtectionKeychain as String: false,
       kSecAttrSynchronizable as String: false,
     ]
   }
   public func load(_ id: Data) throws -> Data? {
-    var q = query(id)
+    var q = try query(id)
     q[kSecReturnData as String] = true
     q[kSecMatchLimit as String] = kSecMatchLimitOne
     var item: CFTypeRef?
@@ -37,10 +44,9 @@ public final class KeychainKeys: KeyStorage {
     return value
   }
   public func save(_ value: Data, for id: Data) throws {
-    let q = query(id)
+    let q = try query(id)
     let attrs: [String: Any] = [
-      kSecValueData as String: value,
-      kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+      kSecValueData as String: value
     ]
     var status = SecItemUpdate(q as CFDictionary, attrs as CFDictionary)
     if status == errSecItemNotFound {
@@ -49,7 +55,7 @@ public final class KeychainKeys: KeyStorage {
     guard status == errSecSuccess else { throw PaperError.storage }
   }
   public func remove(_ id: Data) throws {
-    let status = SecItemDelete(query(id) as CFDictionary)
+    let status = SecItemDelete(try query(id) as CFDictionary)
     guard status == errSecSuccess || status == errSecItemNotFound else { throw PaperError.storage }
   }
 }
