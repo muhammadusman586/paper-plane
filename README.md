@@ -67,7 +67,7 @@ On macOS 14 or newer with a Swift 6 toolchain, run this from the repository root
 ./build-app.sh --run
 ```
 
-This builds and opens an ad hoc signed `dist/Paper Plane.app`. Nothing is installed. Omit `--run` to build only. Run `scripts/make-icon.sh` to draw the icon again. Run `swift test` for the tests.
+This builds and opens an ad hoc signed `dist/Paper Plane.app`. Nothing is installed. Omit `--run` to build only. To change the icon, edit `scripts/icon/main.swift` and run `scripts/make-icon.sh`. It redraws every size. Run `swift test` for the tests.
 
 Write up to 120 characters. The type shrinks for longer notes. If even the smallest type cannot fit all the lines, line breaks become spaces.
 
