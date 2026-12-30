@@ -72,6 +72,7 @@ function local(ctx, setup) {
         return {
           columnNames: stmt.columns().map((c) => c.name),
           one: () => rows[0],
+          toArray: () => rows,
           next: () => ({ value: rows[0] }),
         };
       },
@@ -220,6 +221,38 @@ test("oldest by direction, acknowledgement and changed digest", (ctx) => {
   one[150] ^= 1;
   assert.equal(call(6, 0, one)[6], 1);
 });
+test("challenge slots survive restart and return to the original source", (ctx) => {
+  const { p, run, storage, activate } = local(ctx);
+  activate();
+  const token = run(p.ask(7), now, "first");
+  for (let i = 0; i < 3; i++) run(p.ask(7), now, "first");
+  const reopened = new Store(storage);
+  const ask = (t = now) => reopened.handle(p.ask(7), "first", t);
+  assert.equal(ask()[6], 2);
+  assert.equal(reopened.handle(p.request(token, 7, 0), "second", now)[6], 4);
+  assert.equal(ask(now + 1)[4], 8);
+  assert.equal(ask(now + 1)[6], 2);
+  for (let i = 0; i < 3; i++) assert.equal(ask(now + 60)[4], 8);
+  assert.equal(ask(now + 60)[6], 2);
+});
+
+const reserved = (db) =>
+  db.prepare("SELECT reserved FROM usage WHERE id=1").get().reserved;
+test("delivery releases ciphertext and retention charges separately", (ctx) => {
+  const { p, db, store, activate, ok } = local(ctx);
+  const base = reserved(db);
+  activate();
+  const paired = reserved(db);
+  assert.equal(paired, base + 1536 + 128);
+  const note = p.note();
+  ok(6, 0, note);
+  assert.equal(reserved(db), paired + 128 + 512 + 1200);
+  ok(8, 1, join(u(0), note.slice(86, 102), hash(note)));
+  assert.equal(reserved(db), paired + 128 + 512);
+  store.sweep(now + week + 121);
+  assert.equal(reserved(db), base + 1536);
+});
+
 test("four per source and 1024 global challenges", (ctx) => {
   const { run, p } = local(ctx);
   for (let i = 0; i < 1024; i++)
@@ -347,7 +380,11 @@ test("storage failure rolls back consumption and queue writes together", (ctx) =
   db.exec(
     "CREATE TRIGGER fail BEFORE INSERT ON sends BEGIN SELECT RAISE(ABORT,'write failed'); END",
   );
+  const before = reserved(db);
   assert.throws(() => run(upload), /write failed/);
+  assert.equal(reserved(db), before);
+  for (let i = 0; i < 3; i++) assert.equal(run(p.ask(7))[4], 8);
+  assert.equal(run(p.ask(7))[6], 2);
   assert.equal(db.prepare("SELECT count(*) n FROM notes").get().n, 0);
   db.exec("DROP TRIGGER fail");
   assert.equal(run(upload)[6], 0);
@@ -454,9 +491,11 @@ test("legacy tombstones get one deadline across restarts", (ctx) => {
   assert.ok(
     due >= before + week && due <= Math.floor(Date.now() / 1000) + week,
   );
+  assert.equal(reserved(db), 65536 + 2 * 1536);
   const reopened = new Store(storage);
   assert.equal(reopened.next(), due);
   reopened.sweep(due);
+  assert.equal(reserved(db), 65536 + 1536);
   assert.equal(routeCount(db), 1);
   assert.equal(db.prepare("SELECT state FROM routes").get().state, 3);
 });
@@ -512,6 +551,19 @@ test("two idle Macs stay below 40 percent of each free daily quota", async (ctx)
   assert.equal(counts.alarms, 0);
   assert.equal(counts.requests, 2);
   assert.ok(counts.rowsWritten >= 2 && counts.rowsRead > 0);
+  const emptyReads = counts.rowsRead;
+  for (const key of Object.keys(counts)) counts[key] = 0;
+  const seeded = await fetch(worker.url, {
+    method: "POST",
+    headers: { "content-type": "application/octet-stream" },
+    body: u(0),
+  });
+  assert.equal(await seeded.text(), "1400");
+  await send(7, 0, u(), 4);
+  ctx.diagnostic(
+    "single idle poll with 1400 kept notes " + JSON.stringify(counts),
+  );
+  assert.ok(counts.rowsRead <= emptyReads + 4);
   for (const key of Object.keys(counts)) counts[key] = 0;
   const first = await post(p.ask(7, 0));
   const second = await post(p.ask(7, 1));

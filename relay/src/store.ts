@@ -33,11 +33,14 @@ const schema = [
   "CREATE TABLE IF NOT EXISTS sends(f BLOB, deadline INTEGER)",
   "CREATE TABLE IF NOT EXISTS notes(f BLOB, direction INTEGER, m BLOB, digest BLOB, frame BLOB, deadline INTEGER, forget INTEGER, UNIQUE(f,direction,m))",
   "CREATE INDEX IF NOT EXISTS queued ON notes(f,direction) WHERE frame IS NOT NULL",
-  ...["routes", "invites", "sends", "notes"].map(
+  ...["routes", "invites", "sends", "notes", "challenges"].map(
     (t) => "CREATE INDEX IF NOT EXISTS due_" + t + " ON " + t + "(deadline)",
   ),
   "CREATE INDEX IF NOT EXISTS retention ON notes(forget)",
   "CREATE INDEX IF NOT EXISTS traffic ON sends(f)",
+  "CREATE INDEX IF NOT EXISTS invite_source ON invites(source)",
+  "CREATE INDEX IF NOT EXISTS pending_routes ON routes(state) WHERE state<3",
+  "CREATE TABLE IF NOT EXISTS usage(id INTEGER PRIMARY KEY, reserved INTEGER NOT NULL)",
 ];
 
 export class Store {
@@ -53,6 +56,7 @@ export class Store {
     this.sql = storage.sql;
     storage.transactionSync(() => {
       for (const statement of schema) this.sql.exec(statement);
+      this.accounting();
       const columns = this.sql.exec("SELECT * FROM routes LIMIT 0").columnNames;
       if (!columns.includes("retire")) {
         this.sql.exec("ALTER TABLE routes ADD COLUMN retire INTEGER");
@@ -71,31 +75,91 @@ export class Store {
       .exec<{ n: number }>("SELECT count(*) AS n FROM " + query, ...args)
       .one().n;
   }
-  private room(extra: number, cleanup = false) {
-    const reserved =
-      65536 +
-      1536 * this.count("routes") +
-      256 * this.count("challenges") +
-      128 * this.count("invites") +
-      128 * this.count("sends") +
-      512 * this.count("notes") +
-      1200 * this.count("notes WHERE frame IS NOT NULL");
-    return reserved + extra <= cap + (cleanup ? 1024 * 1024 : 0);
+  private accounting() {
+    if (this.sql.exec("SELECT id FROM usage WHERE id=1").next().value) return;
+    const charges = { routes: 1536, invites: 128, sends: 128, notes: 512 };
+    let reserved = 65536 + 1200 * this.count("notes WHERE frame IS NOT NULL");
+    for (const [table, size] of Object.entries(charges)) {
+      reserved += size * this.count(table);
+      for (const [action, sign, row] of [
+        ["INSERT", "+", "NEW"],
+        ["DELETE", "-", "OLD"],
+      ]) {
+        const frame =
+          table === "notes" ? ` ${sign} 1200*(${row}.frame IS NOT NULL)` : "";
+        this.sql.exec(
+          `CREATE TRIGGER charge_${table}_${action} AFTER ${action} ON ${table} BEGIN UPDATE usage SET reserved=reserved${sign}${size}${frame} WHERE id=1; END`,
+        );
+      }
+    }
+    this.sql.exec(
+      "CREATE TRIGGER charge_frame AFTER UPDATE OF frame ON notes WHEN (OLD.frame IS NULL) != (NEW.frame IS NULL) BEGIN UPDATE usage SET reserved=reserved+CASE WHEN NEW.frame IS NULL THEN -1200 ELSE 1200 END WHERE id=1; END",
+    );
+    this.sql.exec("INSERT INTO usage VALUES(1,?)", reserved);
   }
+  private outstanding?: { total: number; sources: Map<string, number> };
+
+  private challenges() {
+    if (this.outstanding) return this.outstanding;
+    const sources = new Map<string, number>();
+    const rows = this.sql
+      .exec<{ source: string }>("SELECT source FROM challenges")
+      .toArray();
+    for (const { source } of rows)
+      sources.set(source, (sources.get(source) ?? 0) + 1);
+    return (this.outstanding = { total: rows.length, sources });
+  }
+
+  private transaction<T>(work: () => T) {
+    try {
+      return this.storage.transactionSync(work);
+    } catch (error) {
+      this.outstanding = undefined;
+      throw error;
+    }
+  }
+
+  private room(extra: number, cleanup = false) {
+    const { reserved } = this.sql
+      .exec<{ reserved: number }>("SELECT reserved FROM usage WHERE id=1")
+      .one();
+    return (
+      reserved + this.challenges().total * 256 + extra <=
+      cap + (cleanup ? 1024 * 1024 : 0)
+    );
+  }
+  private release(source: string) {
+    if (!this.outstanding) return;
+    const { sources } = this.outstanding;
+    const used = sources.get(source)!;
+    if (used === 1) sources.delete(source);
+    else sources.set(source, used - 1);
+    this.outstanding.total--;
+  }
+
   sweep(now: number) {
-    for (const table of ["challenges", "invites", "sends"])
-      this.sql.exec("DELETE FROM " + table + " WHERE deadline<=?", now);
-    this.sql.exec(
-      "UPDATE routes SET retire=CASE WHEN state<3 THEN deadline+? ELSE retire END,state=CASE WHEN state=3 THEN 3 ELSE 4 END,reg=NULL,claim=NULL,confirmation=NULL,approvalA=NULL,approvalB=NULL,deadline=NULL WHERE deadline<=?",
-      week,
-      now,
-    );
-    this.sql.exec("DELETE FROM routes WHERE retire<=?", now);
-    this.sql.exec(
-      "UPDATE notes SET frame=NULL,deadline=NULL WHERE deadline<=?",
-      now,
-    );
-    this.sql.exec("DELETE FROM notes WHERE forget<=?", now);
+    this.transaction(() => {
+      const expired = this.sql
+        .exec<{ source: string }>(
+          "DELETE FROM challenges WHERE deadline<=? RETURNING source",
+          now,
+        )
+        .toArray();
+      for (const { source } of expired) this.release(source);
+      for (const table of ["invites", "sends"])
+        this.sql.exec("DELETE FROM " + table + " WHERE deadline<=?", now);
+      this.sql.exec(
+        "UPDATE routes SET retire=CASE WHEN state<3 THEN deadline+? ELSE retire END,state=CASE WHEN state=3 THEN 3 ELSE 4 END,reg=NULL,claim=NULL,confirmation=NULL,approvalA=NULL,approvalB=NULL,deadline=NULL WHERE deadline<=?",
+        week,
+        now,
+      );
+      this.sql.exec("DELETE FROM routes WHERE retire<=?", now);
+      this.sql.exec(
+        "UPDATE notes SET frame=NULL,deadline=NULL WHERE deadline<=?",
+        now,
+      );
+      this.sql.exec("DELETE FROM notes WHERE forget<=?", now);
+    });
   }
   next() {
     let next: number | null = null;
@@ -145,15 +209,17 @@ export class Store {
       f = d.slice(5, 21),
       body = d.slice(70, -64);
     const reply = (code = 0) => this.result(op, code);
-    this.storage.transactionSync(() => this.sweep(now));
+    this.sweep(now);
     const route = this.route(f);
     if (type === 7)
-      return this.storage.transactionSync(() => {
+      return this.transaction(() => {
+        const limit = this.challenges();
+        const used = limit.sources.get(source) ?? 0;
         if (
           (op === 1 && this.registrationLimited(source, route)) ||
           (op === 6 && this.count("sends WHERE f=?", f) >= 30) ||
-          this.count("challenges") >= 1024 ||
-          this.count("challenges WHERE source=?", source) >= 4 ||
+          limit.total >= 1024 ||
+          used >= 4 ||
           !this.room(256, op === 8 || op === 9)
         )
           return reply(2);
@@ -165,6 +231,8 @@ export class Store {
           source,
           now + 60,
         );
+        limit.sources.set(source, used + 1);
+        limit.total++;
         return token;
       });
     if (type === 9) {
@@ -179,11 +247,17 @@ export class Store {
           : bytes((role ? route?.b : route?.a) ?? null);
     if (!signed(d, key)) return reply(1);
     const approved = op !== 4 || signed(body, key);
-    return this.storage.transactionSync(() => {
+    return this.transaction(() => {
       const current = this.route(f);
       if (type === 9) {
         if (!this.token(d) || time(d, 60) <= now) return reply(1);
-        this.sql.exec("DELETE FROM challenges WHERE token=?", d.slice(23, 68));
+        const { source: owner } = this.sql
+          .exec<{ source: string }>(
+            "DELETE FROM challenges WHERE token=? RETURNING source",
+            d.slice(23, 68),
+          )
+          .one();
+        this.release(owner);
       }
       if (!approved) return reply(1);
       if (op === 1) return this.register(f, body, source, now, current);

@@ -38,6 +38,17 @@ export class Relay extends DurableObject<unknown> {
   }
   async fetch(request: Request) {
     this.cursors.length = this.alarms.count = 0;
+    const body = new Uint8Array(await request.clone().arrayBuffer());
+    if (body.length === 1 && body[0] === 0) {
+      this.ctx.storage.sql.exec(
+        "WITH RECURSIVE kept(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM kept WHERE i<1400) INSERT INTO notes(f,direction,m,digest,forget) SELECT f,i%2,randomblob(16),randomblob(32),?+i*432 FROM routes,kept WHERE state=3",
+        Math.floor(Date.now() / 1000) + 120,
+      );
+      const n = this.ctx.storage.sql
+        .exec("SELECT count(*) AS n FROM notes")
+        .one().n;
+      return new Response(String(n));
+    }
     const response = await this.service.fetch(request);
     for (const name of ["rowsRead", "rowsWritten"] as const)
       response.headers.set(

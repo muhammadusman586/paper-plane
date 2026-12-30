@@ -78,9 +78,7 @@ export class RelayService {
   }
   async alarm() {
     const storage = this.storage;
-    storage.transactionSync(() =>
-      this.store.sweep(Math.floor(Date.now() / 1000)),
-    );
+    this.store.sweep(Math.floor(Date.now() / 1000));
     await this.schedule();
     await storage.sync();
   }

@@ -17,7 +17,7 @@ Acknowledgement or removal deletes live encrypted notes. Otherwise they expire w
 
 ## Idle budget
 
-Run `node --test --test-name-pattern="two idle" test/relay.test.mjs`. On a fresh SQLite object with one active pair, one empty fetch takes two requests, 50 SQL row reads, two writes including indexes and zero alarm resets. Two overlapping polls measured four requests, 104 reads and four writes. The first challenge schedules one alarm. Later requests keep any earlier alarm.
+Run `node --test --test-name-pattern="two idle" test/relay.test.mjs`. With one active pair, a single idle poll measured 53 SQL row reads with no notes and 51 with a full week of history (1,400 acknowledged notes, 100 per Mac per day). Both took two requests, three writes including indexes and zero alarm resets. With that history, two overlapping polls measured four requests, 101 reads and six writes. The first challenge schedules one alarm. Later requests keep any earlier alarm.
 
 At 14 seconds per poll, round up to 6,172 rounds per day. Allow 1,440 alarms, one scheduling write and 100 reads per alarm, plus one read per alarm lookup. [Cloudflare’s free quotas](https://developers.cloudflare.com/durable-objects/platform/pricing/) apply separately.
 
@@ -25,7 +25,7 @@ At 14 seconds per poll, round up to 6,172 rounds per day. Allow 1,440 alarms, on
 | ---------------------------------------- | -------: | ---------: | -----: |
 | Worker requests                          |   24,688 |    100,000 | 24.69% |
 | Object requests including alarms         |   26,128 |    100,000 | 26.13% |
-| SQLite writes including alarm scheduling |   26,128 |    100,000 | 26.13% |
-| SQLite reads with allowances             |  810,576 |  5,000,000 | 16.21% |
+| SQLite writes including alarm scheduling |   38,472 |    100,000 | 38.47% |
+| SQLite reads with allowances             |  792,060 |  5,000,000 | 15.84% |
 
-These are local measurements extrapolated over a day. Pairing, sends, other users, retries and abuse consume extra quota. Check actual duration, CPU, storage and usage before expanding access. Sending wakes the next poll immediately. Typical arrival depends on network delays, animation and quiet time.
+These estimates extrapolate local idle polls with a week of retained history. They exclude the cost of sending and acknowledging those notes. Migration, cold starts, cleanup, pairing, other users, retries and abuse consume extra quota. Check actual duration, CPU, storage and usage before expanding access. Sending wakes the next poll immediately. Typical arrival depends on network delays, animation and quiet time.
