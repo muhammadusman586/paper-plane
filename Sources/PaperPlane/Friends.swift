@@ -3,6 +3,7 @@ import PaperCrypto
 
 actor Mailbox {
   enum Change: Sendable {
+    case retry
     case startOver
     case invite
     case join(String)
@@ -20,9 +21,9 @@ actor Mailbox {
     if let value = info["PaperRelayURL"] { return value as? String ?? "" }
     return env["PAPER_RELAY"] ?? "http://127.0.0.1:8787"
   }
-  init(directory: URL, trial: Bool, address: String) {
+  init(directory: URL, trial: Bool, address: String, vault: sending KeyStorage? = nil) {
     self.directory = directory
-    keys = trial ? MemoryKeys() : KeychainKeys()
+    keys = vault ?? (trial ? MemoryKeys() : KeychainKeys())
     self.address = address
   }
   func load(startOver: Bool = false) throws -> DeliveryState {
@@ -54,6 +55,9 @@ actor Mailbox {
   func change(_ action: Change) throws -> DeliveryState {
     nextPoll = nil
     switch action {
+    case .retry:
+      client = nil
+      return try load()
     case .startOver: return try load(startOver: true)
     case .invite: _ = try current().invite()
     case .join(let value): try current().join(value)
@@ -94,6 +98,8 @@ actor Mailbox {
   var incoming: Incoming?
   var ready = false
   var needsReset = false
+  private var accessProblem: KeyAccessError?
+  private var refreshing = false
   var error: String?
   private var revision = 0
   var editing = false
@@ -105,7 +111,8 @@ actor Mailbox {
 
   init(
     _ desktop: Desktop, board: NSPasteboard = .general,
-    environment env: [String: String] = ProcessInfo.processInfo.environment
+    environment env: [String: String] = ProcessInfo.processInfo.environment,
+    vault: sending KeyStorage? = nil
   ) {
     self.desktop = desktop
     self.board = board
@@ -116,7 +123,7 @@ actor Mailbox {
       ?? URL.applicationSupportDirectory.appendingPathComponent("Paper Plane")
     mailbox = Mailbox(
       directory: directory, trial: trial != nil,
-      address: Mailbox.address(info: Bundle.main.infoDictionary ?? [:], env: env))
+      address: Mailbox.address(info: Bundle.main.infoDictionary ?? [:], env: env), vault: vault)
     view.action = { [weak self] in self?.primary() }
     view.alternate = { [weak self] in self?.secondary() }
   }
@@ -138,7 +145,9 @@ actor Mailbox {
   }
 
   func refresh() async {
-    guard !editing, !needsReset else { return }
+    guard !editing, !needsReset, accessProblem == nil, !refreshing else { return }
+    refreshing = true
+    defer { refreshing = false }
     let started = revision
     do {
       if !ready {
@@ -154,22 +163,34 @@ actor Mailbox {
       if started == revision { apply(state) }
     } catch {
       guard started == revision else { return }
-      if error as? PaperError == .mismatch {
-        ready = false
-        needsReset = true
-        confirming = false
-        link = .empty
-        incoming?.retire()
-        desktop.recoverDraft()
-        present()
-      } else if error as? PaperError == .storage {
-        ready = false
-        self.error = "Can’t access this store. Unlock your Mac or use the local trial."
-      } else {
+      if !pauseForAccess(error) {
         self.error = "Can’t connect right now. We’ll keep trying."
+        render()
       }
-      render()
     }
+  }
+
+  private func pauseForAccess(_ problem: Error) -> Bool {
+    let failure = problem as? PaperError
+    guard problem is KeyAccessError || failure == .storage || failure == .mismatch else {
+      return false
+    }
+    revision += 1
+    ready = false
+    needsReset = failure == .mismatch
+    accessProblem = needsReset ? nil : (problem as? KeyAccessError ?? .unavailable)
+    confirming = false
+    link = .empty
+    caption = ""
+    retrying = false
+    heldByClock = 0
+    error = nil
+    incoming?.retire()
+    if let copied, board.changeCount == copied { board.clearContents() }
+    copied = nil
+    desktop.recoverDraft()
+    present()
+    return true
   }
 
   func present() {
@@ -183,7 +204,9 @@ actor Mailbox {
 
   func render() {
     guard desktop.editor.contentView === view else { return }
-    if needsReset {
+    if let accessProblem {
+      view.offerRetry(accessProblem)
+    } else if needsReset {
       view.offerReset()
     } else if confirming && connected {
       view.confirmRemoval(error: error)
@@ -192,8 +215,9 @@ actor Mailbox {
         link, name: name, waiting: waiting, error: error, removalPending: removalPending,
         askFriendToRemove: askFriendToRemove, confirmingReset: confirming)
     }
-    view.primary.isEnabled = (ready || needsReset) && !editing
-    view.secondary.isEnabled = (ready || needsReset) && !editing
+    let enabled = (ready || needsReset || accessProblem != nil) && !editing
+    view.primary.isEnabled = enabled
+    view.secondary.isEnabled = enabled
     if copied != nil, case .invited = link { view.primary.title = "Copied" }
   }
 
@@ -271,6 +295,9 @@ actor Mailbox {
 
   func change(_ action: Mailbox.Change, pastedAt: Int? = nil) {
     guard !editing else { return }
+    if accessProblem != nil {
+      guard case .retry = action else { return }
+    }
     revision += 1
     editing = true
     switch action {
@@ -286,9 +313,12 @@ actor Mailbox {
       }
       do {
         let state = try await mailbox.change(action)
-        if case .startOver = action {
+        switch action {
+        case .retry, .startOver:
+          accessProblem = nil
           needsReset = false
           ready = true
+        default: break
         }
         if case .join(let value) = action, let pastedAt,
           board.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines) == value,
@@ -298,11 +328,10 @@ actor Mailbox {
         }
         apply(state)
       } catch {
+        if pauseForAccess(error) { return }
         switch action {
-        case .startOver:
-          needsReset = false
-          ready = false
-          self.error = "Couldn’t start over. Unlock your Mac and try again."
+        case .retry, .startOver:
+          _ = pauseForAccess(KeyAccessError.unavailable)
         case .quiet:
           desktop.updateQuietMenu(quietUntil)
           NSSound.beep()
@@ -315,6 +344,10 @@ actor Mailbox {
   }
 
   func primary() {
+    if accessProblem != nil {
+      change(.retry)
+      return
+    }
     if needsReset {
       change(.startOver)
       return
@@ -342,7 +375,7 @@ actor Mailbox {
     }
   }
   func secondary() {
-    if needsReset {
+    if needsReset || accessProblem != nil {
       desktop.editor.close()
     } else if link == .blocked {
       if confirming {
@@ -377,7 +410,11 @@ actor Mailbox {
         try await mailbox.send(text)
         desktop.note.stringValue = ""
         caption = (name.isEmpty ? "Friend" : name) + " · Waiting · "
-      } catch { saveFailed = true }
+      } catch {
+        saveFailed = true
+        desktop.sending = false
+        if pauseForAccess(error) { return }
+      }
       desktop.sending = false
       desktop.recoverDraft()
     }

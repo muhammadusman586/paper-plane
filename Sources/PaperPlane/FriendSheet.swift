@@ -39,6 +39,23 @@ import PaperCrypto
   @objc func tap(_ sender: NSButton) {
     if sender === primary { action?() } else { alternate?() }
   }
+  func offerRetry(_ reason: KeyAccessError) {
+    primary.keyEquivalent = ""
+    heading.stringValue = "Can’t open your notes"
+    detail.stringValue =
+      switch reason {
+      case .refused: "Paper Plane couldn’t open its keys. Choose Allow when your Mac asks again."
+      case .cancelled: "You cancelled the request. Try again when you’re ready to allow access."
+      case .locked: "Paper Plane can’t open its keys. Unlock your Mac, then try again."
+      case .unavailable: "Close any other copy of Paper Plane, then try again."
+      }
+    code.stringValue = ""
+    primary.title = "Try again"
+    secondary.title = "Not now"
+    primary.isHidden = false
+    secondary.isHidden = false
+  }
+
   func offerReset() {
     primary.keyEquivalent = ""
     heading.stringValue = "Can’t open your notes"
