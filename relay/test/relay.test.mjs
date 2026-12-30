@@ -220,9 +220,9 @@ test("oldest by direction, acknowledgement and changed digest", (ctx) => {
   one[150] ^= 1;
   assert.equal(call(6, 0, one)[6], 1);
 });
-test("four per source and 128 global challenges", (ctx) => {
+test("four per source and 1024 global challenges", (ctx) => {
   const { run, p } = local(ctx);
-  for (let i = 0; i < 128; i++)
+  for (let i = 0; i < 1024; i++)
     assert.equal(run(p.ask(5), now, String(i >> 2))[4], 8);
   assert.equal(run(p.ask(5), now, "extra")[6], 2);
   assert.equal(run(p.ask(5), now + 60)[4], 8);
@@ -471,4 +471,49 @@ test("unacknowledged frames rotate without deletion", (ctx) => {
   for (const expected of [first, second, first])
     assert.ok(same(call(7, 1).slice(9), expected));
   assert.equal(db.prepare("SELECT count(frame) n FROM notes").get().n, 2);
+});
+
+test("two idle Macs stay below 40 percent of each free daily quota", async (ctx) => {
+  const dir = mkdtempSync(tmpdir() + "/meter-");
+  const worker = await start(0, dir, "test/meter.ts");
+  ctx.after(async () => {
+    await worker.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const p = pair();
+  const counts = { requests: 0, rowsRead: 0, rowsWritten: 0, alarms: 0 };
+  const post = async (body) => {
+    const r = await fetch(worker.url, {
+      method: "POST",
+      headers: { "content-type": "application/octet-stream" },
+      body,
+    });
+    assert.equal(r.status, 200);
+    counts.requests++;
+    for (const k of ["rowsRead", "rowsWritten", "alarms"]) {
+      assert.ok(r.headers.has(k));
+      counts[k] += Number(r.headers.get(k));
+    }
+    return new Uint8Array(await r.arrayBuffer());
+  };
+  const send = async (op, role, body, status = 0) => {
+    const nonce = await post(p.ask(op, role));
+    assert.equal(nonce[4], 8);
+    assert.equal((await post(p.request(nonce, op, role, body)))[6], status);
+  };
+  await send(1, 0, p.reg);
+  await send(2, 1, p.claim);
+  await send(3, 0, p.confirm);
+  for (const role of [0, 1]) await send(4, role, p.approve(role));
+  for (const key of Object.keys(counts)) counts[key] = 0;
+  await send(7, 0, u(), 4);
+  ctx.diagnostic(JSON.stringify(counts));
+  const polls = 2 * Math.ceil(86400 / 14);
+  const alarms = 1440;
+  assert.equal(counts.requests, 2);
+  assert.ok(counts.rowsWritten >= 2 && counts.rowsRead > 0);
+  assert.ok(polls * counts.requests + alarms < 40000);
+  assert.ok(polls * (counts.rowsWritten + counts.alarms) + alarms < 40000);
+  assert.ok(polls * counts.rowsRead + alarms * 100 < 2000000);
+  assert.equal(counts.alarms, 0);
 });

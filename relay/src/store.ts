@@ -28,12 +28,12 @@ const week = 604800;
 const cap = 63 * 1024 * 1024;
 const schema = [
   "CREATE TABLE IF NOT EXISTS routes(f BLOB PRIMARY KEY, invite BLOB UNIQUE, a BLOB, b BLOB, reg BLOB, claim BLOB, confirmation BLOB, approvalA BLOB, approvalB BLOB, state INTEGER, deadline INTEGER, retire INTEGER)",
-  "CREATE TABLE IF NOT EXISTS challenges(token BLOB PRIMARY KEY, tuple BLOB, source TEXT, deadline INTEGER)",
+  "CREATE TABLE IF NOT EXISTS challenges(token BLOB PRIMARY KEY, tuple BLOB, source TEXT, deadline INTEGER) WITHOUT ROWID",
   "CREATE TABLE IF NOT EXISTS invites(source TEXT, deadline INTEGER)",
   "CREATE TABLE IF NOT EXISTS sends(f BLOB, deadline INTEGER)",
   "CREATE TABLE IF NOT EXISTS notes(f BLOB, direction INTEGER, m BLOB, digest BLOB, frame BLOB, deadline INTEGER, forget INTEGER, UNIQUE(f,direction,m))",
   "CREATE INDEX IF NOT EXISTS queued ON notes(f,direction) WHERE frame IS NOT NULL",
-  ...["routes", "challenges", "invites", "sends", "notes"].map(
+  ...["routes", "invites", "sends", "notes"].map(
     (t) => "CREATE INDEX IF NOT EXISTS due_" + t + " ON " + t + "(deadline)",
   ),
   "CREATE INDEX IF NOT EXISTS retention ON notes(forget)",
@@ -147,7 +147,7 @@ export class Store {
         if (
           (op === 1 && this.registrationLimited(source, route)) ||
           (op === 6 && this.count("sends WHERE f=?", f) >= 30) ||
-          this.count("challenges") >= 128 ||
+          this.count("challenges") >= 1024 ||
           this.count("challenges WHERE source=?", source) >= 4 ||
           !this.room(256, op === 8 || op === 9)
         )

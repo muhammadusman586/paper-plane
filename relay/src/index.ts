@@ -7,14 +7,30 @@ interface Env {
 const failure = () => new Response(null, { status: 400 });
 
 export class Relay extends DurableObject<Env> {
-  private store = new Store(this.ctx.storage);
-  private async schedule() {
-    const due = this.store.next();
-    if (due !== null)
-      await this.ctx.storage.setAlarm(Math.min(due * 1000, Date.now() + 60000));
+  private service = new RelayService(this.ctx.storage);
+  async fetch(request: Request) {
+    return this.service.fetch(request);
   }
   async alarm() {
-    const storage = this.ctx.storage;
+    return this.service.alarm();
+  }
+}
+export class RelayService {
+  private store: Store;
+  private storage: DurableObjectStorage;
+  constructor(storage: DurableObjectStorage) {
+    this.storage = storage;
+    this.store = new Store(storage);
+  }
+  private async schedule() {
+    const scheduled = await this.storage.getAlarm();
+    const due = this.store.next();
+    if (due === null) return;
+    const at = Math.min(due * 1000, Date.now() + 60000);
+    if (scheduled === null || scheduled > at) await this.storage.setAlarm(at);
+  }
+  async alarm() {
+    const storage = this.storage;
     storage.transactionSync(() =>
       this.store.sweep(Math.floor(Date.now() / 1000)),
     );
@@ -24,7 +40,7 @@ export class Relay extends DurableObject<Env> {
   async fetch(request: Request) {
     try {
       const data = new Uint8Array(await request.arrayBuffer());
-      const storage = this.ctx.storage;
+      const storage = this.storage;
       const response = this.store.handle(
         data,
         "127.0.0.1",
