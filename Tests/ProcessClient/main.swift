@@ -17,7 +17,10 @@ do {
   let folder = root.appendingPathComponent(args[2])
   let invite = root.appendingPathComponent("invite")
   let comparison = root.appendingPathComponent("comparison")
-  let client = try Delivery(directory: folder, keys: TestVault(folder), address: args[3])
+  var time: UInt64 = 0
+  let client = try Delivery(
+    directory: folder, keys: TestVault(folder), address: args[3],
+    clock: { UInt64(Date().timeIntervalSince1970) + time })
   for command in args.dropFirst(4) {
     switch command {
     case "invite": try client.invite().write(to: invite, atomically: true, encoding: .utf8)
@@ -40,6 +43,22 @@ do {
       }
       try client.landed(id)
     case "crash": _exit(77)
+    case "quiet": try client.quiet(until: .max)
+    case "held":
+      guard try client.state().quietUntil == .max, try client.state().landing == nil else {
+        throw PaperError.invalidState
+      }
+    case "resume": try client.quiet(until: nil)
+    case "minute": time += 60
+    case "week": time += 604800
+    case "retry": time += 3
+    case "removing":
+      guard try client.state().link == .removing else { throw PaperError.invalidState }
+    case "refused":
+      do {
+        try client.send("fixture")
+        throw PaperError.duplicate
+      } catch PaperError.invalidState {}
     case "revoke": try client.revoke()
     case "blocked": guard try client.state().link == .blocked else { throw PaperError.invalidState }
     case "removed": guard try client.state().link == .empty else { throw PaperError.invalidState }

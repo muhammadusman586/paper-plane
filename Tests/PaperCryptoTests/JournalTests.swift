@@ -96,3 +96,99 @@ private func temporary(_ test: (URL) throws -> Void) throws {
     #expect(try client.state().link == .empty)
   }
 }
+
+@Test func quietDeadlineSurvivesRestart() throws {
+  try temporary { root in
+    let keys = MemoryKeys()
+    var now: UInt64 = 1
+    do {
+      let delivery = try Delivery(directory: root, keys: keys, clock: { now })
+      try delivery.quiet(until: 3601)
+    }
+    now = 3600
+    let delivery = try Delivery(directory: root, keys: keys, clock: { now })
+    #expect(try delivery.state().quietUntil == 3601)
+    now += 1
+    #expect(try delivery.state().quietUntil == nil)
+    try delivery.quiet(until: .max)
+    #expect(try delivery.state().quietUntil == .max)
+    try delivery.quiet(until: nil)
+    #expect(try delivery.state().quietUntil == nil)
+  }
+}
+
+@Test func removalResumesAfterBlockAndErasesKeys() throws {
+  try temporary { root in
+    let keys = InterruptibleKeys()
+    let f = try Friends()
+    let now = f.a.now
+    do {
+      let journal = try Journal(root, vault: keys, clock: { now })
+      try journal.save(#require(f.a.keys.load(f.id)), for: f.id)
+    }
+    do {
+      let delivery = try Delivery(directory: root, keys: keys, clock: { now })
+      try delivery.send("fixture")
+      keys.failAfter = true
+      #expect(throws: PaperError.storage) { try delivery.revoke() }
+    }
+    keys.failAfter = false
+    do {
+      let delivery = try Delivery(directory: root, keys: keys, clock: { now + 60 })
+      #expect(try delivery.state().link == .removing)
+      #expect(throws: PaperError.invalidState) { try delivery.send("fixture") }
+    }
+    do {
+      let journal = try Journal(root, vault: keys, clock: { now + 60 })
+      let pair = try PaperClient(keys: journal, inbox: journal, clock: { now }).load(f.id)
+      #expect(pair.identity == nil && pair.revocation != nil)
+      #expect(journal.ledger.letters.isEmpty && journal.ledger.blocked.contains(f.id))
+      #expect(journal.ledger.revokeUntil == now + 604800)
+    }
+    let delivery = try Delivery(directory: root, keys: keys, clock: { now + 604800 })
+    #expect(try delivery.state().link == .empty)
+  }
+}
+
+@Test func quietHoldsShownAndFreshNotesUntilTheirOwnDeadlines() throws {
+  try temporary { root in
+    let keys = MemoryKeys()
+    let f = try Friends()
+    var now = f.a.now
+    do {
+      let journal = try Journal(root, vault: keys, clock: { now })
+      try journal.save(#require(f.a.keys.load(f.id)), for: f.id)
+      let receiver = PaperClient(keys: journal, inbox: journal, clock: { now })
+      for lifetime: UInt64 in [600, 10, 600, 600, 600] {
+        let frame = try f.b.client.seal("fixture", for: f.id, lifetime: lifetime)
+        _ = try receiver.receive(frame, from: f.id)
+      }
+    }
+    let client = try Delivery(directory: root, keys: keys, clock: { now })
+    let first = try #require(client.state().landing)
+    try client.landed(first)
+    try client.quiet(until: now + 10)
+    #expect(try client.state().landing == nil)
+    #expect(throws: PaperError.invalidState) { try client.read(first) }
+    now += 10
+    #expect(try client.state().shown)
+    #expect(try client.state().landing == first)
+    try client.dismiss(first)
+    var ids: Set<Data> = [first]
+    for _ in 0..<2 {
+      let id = try #require(client.state().landing)
+      ids.insert(id)
+      try client.landed(id)
+      try client.dismiss(id)
+    }
+    #expect(try client.state().landing == nil)
+    now += 50
+    let last = try #require(client.state().landing)
+    ids.insert(last)
+    try client.landed(last)
+    try client.dismiss(last)
+    now += 60
+    #expect(ids.count == 4)
+    #expect(try client.state().landing == nil)
+  }
+}

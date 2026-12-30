@@ -6,9 +6,10 @@ public struct DeliveryState: Sendable {
     case invited(String)
     case joining
     case compare(Data)
-    case approved, active, blocked
+    case approved, active, blocked, removing
   }
   public let link: Link
+  public let quietUntil: UInt64?
   public let waiting: Bool
   public let sent: Bool
   public let landing: Data?
@@ -36,7 +37,12 @@ public final class Delivery {
     let now = clock()
     try journal.update { $0.purge(now) }
     guard let id = journal.ledger.friend else { return }
-    do { _ = try client.load(id) } catch PaperError.expired {}
+    do {
+      let pair = try client.load(id)
+      if pair.phase == .active, journal.ledger.blocked.contains(id) {
+        _ = try client.revoke(id)
+      }
+    } catch PaperError.expired {}
     if let until = journal.ledger.revokeUntil, now >= until { try journal.remove(id) }
   }
 
@@ -72,10 +78,15 @@ public final class Delivery {
     try cleanup()
     guard let id = journal.ledger.friend else { throw PaperError.invalidState }
     if try client.load(id).phase == .active {
+      try journal.update { $0.block(id, until: clock() + 604800) }
       _ = try client.revoke(id)
     } else {
       try client.cancel(id)
     }
+  }
+
+  public func quiet(until deadline: UInt64?) throws {
+    try journal.update { $0.quietUntil = deadline }
   }
 
   public func send(_ text: String) throws {
@@ -87,7 +98,7 @@ public final class Delivery {
     try cleanup()
     let state = journal.ledger
     let link: DeliveryState.Link
-    if state.suspended {
+    if state.suspended && state.revokeUntil == nil {
       link = .blocked
     } else if let id = state.friend {
       switch try client.load(id).phase {
@@ -100,7 +111,7 @@ public final class Delivery {
       case .claimed: link = .joining
       case .confirmed: link = .compare(try client.fingerprint(id))
       case .approved: link = .approved
-      case .burned, .revoked: link = .blocked
+      case .burned, .revoked: link = .removing
       }
     } else {
       link = .empty
@@ -109,10 +120,11 @@ public final class Delivery {
       $0.stage == .shown || ($0.stage == .received && state.landings.count < 3)
     }
     return DeliveryState(
-      link: link, waiting: state.delay > 0 || state.letters.contains { $0.stage == .queued },
+      link: link, quietUntil: state.quietUntil,
+      waiting: state.delay > 0 || state.letters.contains { $0.stage == .queued },
       sent: state.letters.contains { $0.stage == .sent },
-      landing: state.suspended ? nil : incoming?.id,
-      shown: incoming?.stage == .shown)
+      landing: link == .active && state.quietUntil == nil ? incoming?.id : nil,
+      shown: state.quietUntil == nil && incoming?.stage == .shown)
   }
 
   public func landed(_ message: Data) throws {
@@ -127,7 +139,7 @@ public final class Delivery {
 
   public func read(_ message: Data) throws -> String {
     let id = try friend()
-    guard
+    guard journal.ledger.quietUntil == nil,
       let frame = journal.ledger.letters.first(where: { $0.id == message && $0.stage == .shown })?
         .frame
     else { throw PaperError.invalidState }

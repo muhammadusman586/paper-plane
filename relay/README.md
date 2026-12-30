@@ -1,6 +1,6 @@
 # Paper Plane local relay
 
-Use Node 26. From this directory run `npm ci`, `npm run check`, `npm test` and `npm start`. Stop with Ctrl-C. Local state lives in the ignored `.wrangler/local` directory.
+Use Node 22.19.0 or newer, the minimum declared by the locked Miniflare and Undici versions. We tested Node 24.22.3 and 26.13.1. From this directory run `npm ci`, `npm run check`, `npm test` and `npm start`. Stop with Ctrl-C. Local state lives in the ignored `.wrangler/local` directory.
 
 Post a single [Wire v1](../docs/SECURITY.md) binary challenge request, signed request or revocation to `http://127.0.0.1:8787/` with `Content-Type: application/octet-stream`. Read a binary challenge or result. Malformed requests get an empty HTTP 400. On overload (result 2), back off for at least one minute and obtain a new challenge. The emulator treats all clients as one loopback source and ignores forwarded IP headers. It disables request logging and telemetry. This setup is for local use only.
 

@@ -10,8 +10,10 @@ import assert from "node:assert/strict";
 const root = await mkdtemp(join(tmpdir(), "paper-e2e-"));
 const db = join(root, "relay");
 let relay, child, fault;
+let offline = false;
 const proxy = createServer(async (req, res) => {
   try {
+    if (offline) return res.destroy();
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const body = Buffer.concat(chunks);
@@ -64,12 +66,15 @@ try {
   }
   const a = (...cmd) => run("a", ...cmd),
     b = (...cmd) => run("b", ...cmd);
-  await a("invite", "sync");
-  await b("claim", "sync");
-  await a("sync", "compare");
-  await b("sync", "approve", "sync");
-  await a("approve", "sync", "active");
-  await b("sync", "active");
+  async function pair() {
+    await a("invite", "sync");
+    await b("claim", "sync");
+    await a("sync", "compare");
+    await b("sync", "approve", "sync");
+    await a("approve", "sync", "active");
+    await b("sync", "active");
+  }
+  await pair();
   console.log("PASS pairing across process restarts");
   await a("send1", "crash");
   await a("waiting", "sync", "sent");
@@ -94,9 +99,43 @@ try {
   await a("waiting", "sync", "sent");
   await b("sync", "empty");
   console.log("PASS lost acceptance and retry after relay deletion");
+  await b("quiet");
+  await a("send4", "sync", "send5", "sync", "send6", "sync", "sent");
+  await b("sync", "held", "sync", "held", "sync", "held");
+  await b(
+    "held",
+    "minute",
+    "resume",
+    "land",
+    "read4",
+    "land",
+    "read5",
+    "land",
+    "read6",
+    "empty",
+  );
+  await b("sync", "empty");
+  console.log("PASS quiet restart, three ordered arrivals, no duplicates");
+  await a("quiet");
+  await b("send7", "sync", "sent");
+  await a("sync", "held");
+  await a("week", "held", "resume", "empty");
+  console.log("PASS held note expires after seven days");
   await a("revoke", "sync", "removed");
   await b("sync", "blocked", "revoke", "sync", "removed");
   console.log("PASS revocation");
+  await pair();
+  await a("quiet");
+  await b("send8", "sync", "send9", "sync");
+  await a("sync", "held");
+  offline = true;
+  await a("revoke", "sync", "removing", "waiting", "refused");
+  offline = false;
+  await a("removing", "resume", "empty", "retry", "sync", "removed", "refused");
+  await b("send10", "sync", "blocked", "refused");
+  console.log(
+    "PASS offline removal, restart, automatic retry and refused send",
+  );
 } finally {
   proxy.close();
   proxy.closeAllConnections();

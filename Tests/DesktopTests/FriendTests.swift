@@ -83,6 +83,72 @@ import Testing
         d.count.stringValue = "Ash · " + status + " · 0 / 120"
         try capture(d.sheet, status.lowercased())
       }
+      func menuPreview(_ menu: NSMenu, _ name: String) throws {
+        let panel = NSView(frame: d.sheet.bounds)
+        d.editor.contentView = panel
+        let height = menu.items.reduce(16) { $0 + ($1.isSeparatorItem ? 10 : 23) }
+        var y = 133 + height / 2 - 8
+        let box = NSBox(frame: NSRect(x: 32, y: 133 - height / 2, width: 324, height: height))
+        box.boxType = .custom
+        box.cornerRadius = 12
+        box.fillColor = .windowBackgroundColor
+        box.borderColor = .separatorColor
+        panel.addSubview(box)
+        for item in menu.items {
+          y -= item.isSeparatorItem ? 10 : 23
+          if item.isSeparatorItem {
+            let line = NSBox(frame: NSRect(x: 46, y: y + 5, width: 296, height: 1))
+            line.boxType = .separator
+            panel.addSubview(line)
+            continue
+          }
+          let label = NSTextField(labelWithString: item.title)
+          label.font = .menuFont(ofSize: 14)
+          label.frame = NSRect(x: 58, y: y, width: 282, height: 21)
+          if !item.isEnabled { label.textColor = .secondaryLabelColor }
+          panel.addSubview(label)
+          let key = item.keyEquivalent
+          let shortcut = NSTextField(
+            labelWithString: item.submenu != nil
+              ? "›" : key.isEmpty ? "" : "⌘" + (key == "\r" ? "↩" : key.uppercased()))
+          shortcut.frame = NSRect(x: 292, y: y, width: 46, height: 21)
+          shortcut.alignment = .right
+          shortcut.textColor = .secondaryLabelColor
+          panel.addSubview(shortcut)
+        }
+        try capture(panel, name)
+      }
+      let commands = try #require(NSApp.mainMenu?.items.first?.submenu)
+      let quietMenu = try #require(commands.item(withTitle: "Quiet Time")?.submenu)
+      try menuPreview(commands, "menu")
+      quietMenu.items.first(where: { $0.tag == QuietChoice.off.rawValue })?.isEnabled = false
+      try menuPreview(quietMenu, "choices")
+      let tomorrow = try #require(QuietChoice.morning.deadline())
+      d.updateQuietMenu(tomorrow)
+      try menuPreview(commands, "timed")
+      d.updateQuietMenu(.max)
+      try menuPreview(commands, "quiet")
+      quietMenu.items.first(where: { $0.tag == QuietChoice.off.rawValue })?.isEnabled = true
+      try menuPreview(quietMenu, "resume")
+      d.updateQuietMenu(nil)
+      d.editor.contentView = v
+      v.confirmRemoval(error: nil)
+      try capture(v, "remove")
+      v.confirmRemoval(error: "Couldn’t save the change. Unlock your Mac and try again.")
+      try capture(v, "retry")
+      v.render(.removing, name: "", waiting: true)
+      try capture(v, "removing")
+      d.editor.contentView = d.sheet
+      d.note.stringValue = "Coffee after the rain?"
+      let friends = Friends(d)
+      d.friends = friends
+      friends.saveFailed = true
+      d.updateCount()
+      try capture(d.sheet, "failed")
+      friends.caption = "Friend · "
+      d.updateCount()
+      try capture(d.sheet, "refresh")
+      d.friends = nil
       try capture(d.plane, "landed")
       d.note.stringValue = "Coffee after the rain?"
       d.note.isEditable = false
@@ -160,4 +226,52 @@ import Testing
   await arrival.operation?.value
   let final = try await b.mailbox.sync()
   #expect(final.landing == nil)
+  b.ready = true
+  b.send("")
+  await b.sending?.value
+  b.apply(try await b.mailbox.sync())
+  #expect(sky.count.stringValue.hasPrefix("Couldn’t save"))
+  sky.note.stringValue = "draft"
+  #expect(!b.saveFailed)
+  try await a.mailbox.send("fixture")
+  a.apply(try await a.mailbox.sync())
+  b.apply(try await b.mailbox.sync())
+  let flight = try #require(b.incoming)
+  #expect(flight.state == .flying)
+  let item = NSMenuItem()
+  item.tag = QuietChoice.indefinite.rawValue
+  sky.setQuiet(item)
+  #expect(b.incoming == nil && flight.clock == nil)
+  await b.changing?.value
+  b.apply(try await b.mailbox.sync())
+  #expect(b.incoming == nil && b.quietUntil == .max)
+  item.tag = QuietChoice.off.rawValue
+  sky.setQuiet(item)
+  await b.changing?.value
+  #expect(b.incoming?.message == flight.message)
+  sky.removeFriend()
+  b.apply(try await b.mailbox.sync())
+  #expect(b.confirming && b.view.primary.title == "Remove")
+  b.secondary()
+  #expect(b.connected && !b.confirming && sky.note.string == "draft")
+  sky.removeFriend()
+  b.primary()
+  await b.changing?.value
+  #expect(b.link == .removing && b.incoming == nil)
+  b.apply(try await b.mailbox.sync())
+  #expect(b.link == .empty && sky.note.string == "draft")
+  a.apply(try await a.mailbox.sync())
+  #expect(a.link == .blocked)
+}
+
+@MainActor @Test func quietOptions() throws {
+  var calendar = Calendar(identifier: .gregorian)
+  calendar.timeZone = try #require(TimeZone(identifier: "America/New_York"))
+  let now = try #require(calendar.date(from: DateComponents(year: 2026, month: 3, day: 7, hour: 7)))
+  let hour = try #require(QuietChoice.hour.deadline(now: now))
+  #expect(hour == UInt64(now.timeIntervalSince1970) + 3600)
+  let morning = try #require(QuietChoice.morning.deadline(now: now, calendar: calendar))
+  #expect(morning == UInt64(now.timeIntervalSince1970) + 24 * 3600)
+  #expect(QuietChoice.indefinite.deadline() == .max)
+  #expect(QuietChoice.off.deadline() == nil)
 }

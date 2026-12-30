@@ -102,6 +102,8 @@ class Desktop: NSObject, NSApplicationDelegate {
   @objc func closeNote() {
     if let reader = friends?.incoming, reader.editor.isKeyWindow {
       reader.editor.close()
+    } else if friends?.confirming == true {
+      friends?.cancelRemoval()
     } else if editor.contentView !== sheet && friends?.name == "" {
       editor.contentView = sheet
       showEditor()
@@ -116,6 +118,8 @@ class Desktop: NSObject, NSApplicationDelegate {
       menu.addItem(withTitle: "Paper Plane", action: nil, keyEquivalent: "").submenu = items
       items.addItem(withTitle: "Add Friend", action: #selector(addFriend), keyEquivalent: "f")
         .target = self
+      addFriendControls(to: items)
+      items.addItem(.separator())
       items.addItem(withTitle: "New Note", action: #selector(newNote), keyEquivalent: "n").target =
         self
       items.addItem(withTitle: "Bring Back Note", action: #selector(recover), keyEquivalent: "b")
@@ -163,7 +167,10 @@ class Desktop: NSObject, NSApplicationDelegate {
     count.frame = NSRect(x: 48, y: 53, width: 185, height: 16)
     count.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
     count.textColor = .secondaryLabelColor
-    note.changed = { [weak self] in self?.updateCount() }
+    note.changed = { [weak self] in
+      self?.friends?.saveFailed = false
+      self?.updateCount()
+    }
     note.fit()
     button.frame = NSRect(x: 273, y: 45, width: 69, height: 31)
     button.isBordered = false
@@ -194,7 +201,8 @@ class Desktop: NSObject, NSApplicationDelegate {
   }
 
   func updateCount() {
-    count.stringValue = (friends?.caption ?? "") + "\(note.string.count) / 120"
+    let prefix = friends?.saveFailed == true ? "Couldn’t save · " : friends?.caption ?? ""
+    count.stringValue = prefix + "\(note.string.count) / 120"
     button.isEnabled =
       !note.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       && note.string.count <= Note.limit && note.string.utf8.count <= 1024
@@ -237,6 +245,8 @@ class Desktop: NSObject, NSApplicationDelegate {
     switch state {
     case .writing:
       guard button.isEnabled, !note.hasMarkedText() else { return }
+      friends?.saveFailed = false
+      updateCount()
       captureSheet()
       let p = CGPoint(x: editor.frame.midX, y: editor.frame.midY)
       state = .folding

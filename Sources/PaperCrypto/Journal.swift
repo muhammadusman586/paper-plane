@@ -30,11 +30,22 @@ struct Ledger: Codable, Equatable {
   var landings = [UInt64]()
   var blocked = [Data]()
   var revokeUntil: UInt64?
+  var quietUntil: UInt64?
   var suspended = false
   var retryAt: UInt64 = 0
   var delay: UInt64 = 0
 
+  mutating func block(_ id: Data, until deadline: UInt64) {
+    if !blocked.contains(id) { blocked.append(id) }
+    letters = []
+    landings = []
+    if revokeUntil == nil { revokeUntil = deadline }
+    retryAt = 0
+    delay = 0
+  }
+
   mutating func purge(_ now: UInt64) {
+    if let quietUntil, quietUntil <= now { self.quietUntil = nil }
     landings.removeAll { $0 + 60 <= now }
     letters.removeAll { $0.expiry + 120 <= now }
     for i in letters.indices where letters[i].deadline <= now {
@@ -190,11 +201,7 @@ final class Journal: KeyStorage, Inbox {
     next.friend = id
     let pair = try PropertyListDecoder().decode(Pair.self, from: value)
     if pair.phase == .burned || pair.phase == .revoked {
-      if !next.blocked.contains(id) { next.blocked.append(id) }
-      next.letters = []
-      next.landings = []
-      next.revokeUntil = pair.revocation == nil ? clock() : clock() + 604800
-      next.retryAt = 0
+      next.block(id, until: pair.revocation == nil ? clock() : clock() + 604800)
     }
     try commit(next, pair: value)
   }

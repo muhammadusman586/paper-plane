@@ -39,6 +39,18 @@ import PaperCrypto
   @objc func tap(_ sender: NSButton) {
     if sender === primary { action?() } else { alternate?() }
   }
+  func confirmRemoval(error: String?) {
+    heading.stringValue = "Remove this friend?"
+    detail.stringValue =
+      error
+      ?? "Waiting notes will disappear. You’ll keep your draft. To reconnect, use a new invite."
+    code.stringValue = ""
+    primary.title = "Remove"
+    secondary.title = "Cancel"
+    primary.isHidden = false
+    secondary.isHidden = false
+  }
+
   func render(_ link: DeliveryState.Link, name: String, waiting: Bool, error: String? = nil) {
     var title = name.isEmpty ? "Add a friend" : "\(name) · Add a friend"
     var text = "Make an invite or paste the one your friend sent you."
@@ -74,11 +86,16 @@ import PaperCrypto
       text = "This friendship can’t send or receive notes."
       main = "Reset"
       other = ""
+    case .removing:
+      title = "Connection closed"
+      text = "Blocked on this Mac. We’ll keep trying to finish removal for up to 7 days."
+      main = ""
+      other = ""
     case .active: return
     }
     heading.stringValue = title
     detail.stringValue =
-      error ?? (waiting ? "Waiting for the local relay. We’ll retry automatically." : text)
+      error ?? (waiting && link != .removing ? "Can’t connect right now. We’ll keep trying." : text)
     primary.title = main
     primary.isHidden = main.isEmpty
     secondary.title = other
