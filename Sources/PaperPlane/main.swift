@@ -61,7 +61,18 @@ class Desktop: NSObject, NSApplicationDelegate {
     editor.center()
     friends = Friends(self)
     friends?.start()
-    if !hidden { editor.orderFront(nil) }
+    openInFront()
+  }
+
+  func openInFront() {
+    guard !hidden else { return }
+    NSApp.activate()
+    if panel.isVisible {
+      panel.orderFrontRegardless()
+    } else {
+      showEditor()
+      editor.orderFrontRegardless()
+    }
   }
 
   func showEditor() {
@@ -238,6 +249,7 @@ class Desktop: NSObject, NSApplicationDelegate {
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
   {
     if !flag { recover() }
+    openInFront()
     return true
   }
   func applicationDidChangeScreenParameters(_ notification: Notification) {
