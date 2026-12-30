@@ -11,14 +11,14 @@ esac
 relay="${PAPER_RELAY_URL:-}"
 refuse() {
   echo 'PAPER_RELAY_URL must look like https://relay.example.com' >&2
-  echo 'Use lowercase, with no port, path or slash at the end.' >&2
+  echo 'Use lowercase, with no path or slash at the end. A port such as :8443 is fine.' >&2
   exit 2
 }
 if [ -n "$relay" ]; then
   case "$relay" in *[!a-z0-9.:/-]*) refuse ;; esac
   label='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
-  printf '%s\n' "$relay" | grep -Eq "^https://($label\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])$" || refuse
-  [ "${#relay}" -le 261 ] || refuse
+  printf '%s\n' "$relay" | grep -Eq "^https://($label\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])(:[1-9][0-9]{1,4})?$" || refuse
+  [ "${#relay}" -le 267 ] || refuse
 fi
 
 swift build -c release --arch arm64 --arch x86_64 --product PaperPlane

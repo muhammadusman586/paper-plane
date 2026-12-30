@@ -4,9 +4,9 @@ Hosting needs separate approval. Run these commands in `relay`. Use `npm ci`, `n
 
 ## After approval
 
-1. Check the intended Workers Free account and choose an unused Worker name in `wrangler.toml`. Keep Workers Logs, traces, live tail, Logpush and preview URLs off. Use a direct HTTPS workers.dev origin with no redirect, IP header transforms or other Workers in front.
+1. Check the intended Workers Free account and choose an unused, hard to guess Worker name. Pass it with `--name` on every command and keep it out of the repository. Keep Workers Logs, traces, live tail, Logpush and preview URLs off. Use a direct HTTPS workers.dev origin with no redirect, IP header transforms or other Workers in front.
 2. Run `npx wrangler@4.177.0 deploy`. Requests fail closed until you set the secret. With shell tracing off, run `openssl rand -hex 32 | npx wrangler@4.177.0 secret put SOURCE_KEY` once. Keep the secret stable across builds. Rotation resets caller limits.
-3. Set `PaperRelayURL` in both apps to that same HTTPS origin. Compare fingerprints privately and approve on both Macs. Send a disposable note each way, quit and reopen one Mac, then check removal. Check only aggregate [Worker usage](https://developers.cloudflare.com/workers/platform/limits/) and [Durable Object metrics](https://developers.cloudflare.com/durable-objects/observability/metrics-and-analytics/). Never record addresses, invites, keys, bodies or note text.
+3. Build both apps with `PAPER_RELAY_URL` set to that HTTPS origin plus `:8443`. On one tested network, HTTP/3 replies on port 443 were often lost (8 of 20 arrived) while 8443 delivered 30 of 30. Compare fingerprints privately and approve on both Macs. Send a disposable note each way, quit and reopen one Mac, then check removal. Check only aggregate [Worker usage](https://developers.cloudflare.com/workers/platform/limits/) and [Durable Object metrics](https://developers.cloudflare.com/durable-objects/observability/metrics-and-analytics/). Never record addresses, invites, keys, bodies or note text.
 4. To pause access, disable the workers.dev route and verify the app goes offline. For permanent removal, confirm the target and data loss first, then run `npx wrangler@4.177.0 delete` and verify the Worker and its Durable Object namespace are gone. Disabling traffic alone leaves stored data.
 
 ## Privacy and retention
@@ -27,5 +27,9 @@ At 14 seconds per poll, round up to 6,172 rounds per day. Allow 1,440 alarms, on
 | Object requests including alarms         |   26,128 |    100,000 | 26.13% |
 | SQLite writes including alarm scheduling |   38,472 |    100,000 | 38.47% |
 | SQLite reads with allowances             |  792,060 |  5,000,000 | 15.84% |
+
+Keep one relay to two pairs at most. Look at Cloudflare’s usage page after the first day.
+
+A new workers.dev subdomain can take a while to get its certificate. Until then connections fail with a TLS error.
 
 These estimates extrapolate local idle polls with a week of retained history. They exclude the cost of sending and acknowledging those notes. Migration, cold starts, cleanup, pairing, other users, retries and abuse consume extra quota. Check actual duration, CPU, storage and usage before expanding access. Sending wakes the next poll immediately. Typical arrival depends on network delays, animation and quiet time.
